@@ -42,6 +42,7 @@ function flow(over: Partial<ChangeFlow> = {}): ChangeFlow {
   const noop = vi.fn();
   const none = vi.fn(async () => false);
   return {
+    options: null, staticImpact: null, selectTarget: vi.fn(),
     projectId: "p", stage: "describe", setStage: noop, request: "", setRequest: noop, notes: "", setNotes: noop,
     busy: null, error: null, impact: null, chosen: new Set<string>(), proposal: null, approved: new Set<string>(),
     applied: [], reverted: false, toggleChosen: noop, toggleApproved: noop, reset: noop,
@@ -55,6 +56,19 @@ const previewHtml = (f: ChangeFlow) =>
   renderToStaticMarkup(React.createElement(RealPreviewView, { flow: f, onOpenFile: vi.fn(), onGoToImpact: vi.fn() }));
 
 describe("Impact Analysis tab for a real project", () => {
+  it("shows bounded local dependency evidence without provider consent", () => {
+    const html = impactHtml(flow({ staticImpact: {
+      generation: 4, unresolved_count: 2, limit_reasons: ["max_depth"],
+      target: { symbol_id: "a", qualified_name: "pay", path: "payments.py" },
+      direct: [{ symbol_id: "b", qualified_name: "checkout", path: "checkout.py", kinds: ["calls"], distance: 1 }],
+      indirect: [], outgoing: [],
+    } }), false);
+    expect(html).toContain("checkout.py");
+    expect(html).toContain("max_depth");
+    expect(html).toContain("2 unresolved references");
+    expect(html).toContain("Load indexed symbols");
+  });
+
   it("starts with a request box and an honest empty state, not the sample scenario", () => {
     const html = impactHtml(flow());
     expect(html).toContain('data-testid="real-impact"');

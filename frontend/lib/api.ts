@@ -415,11 +415,35 @@ function postChange<T>(projectId: string, tail: string, body: unknown) {
   return call<T>(url, init);
 }
 
-export const analyzeChange = (projectId: string, request: string) =>
-  postChange<ImpactReport>(projectId, "analyze", { request });
+export type ImpactTarget = { target_symbol_id: string; index_generation: number };
+type StaticSymbol = { symbol_id: string; qualified_name: string; path: string };
+type Dependent = StaticSymbol & { distance: number; kinds: string[] };
+export interface StaticImpact {
+  target: StaticSymbol;
+  generation: number;
+  direct: Dependent[];
+  indirect: Dependent[];
+  outgoing: Dependent[];
+  unresolved_count: number;
+  limit_reasons: string[];
+}
+export interface SymbolOptions {
+  nodes: { id: string; path: string; qualified_name: string; kind: string }[];
+  meta: { generation: number; omitted_nodes: number };
+}
 
-export const proposeChange = (projectId: string, request: string, notes: string, steps: PlanStep[]) =>
+export const loadImpactTargets = (id: string) =>
+  call<SymbolOptions>(`${API_BASE_URL}/api/projects/${encodeURIComponent(id)}/graph?level=symbol&max_nodes=500&max_links=1`);
+
+export const loadStaticImpact = (id: string, target: ImpactTarget) =>
+  call<StaticImpact>(`${API_BASE_URL}/api/projects/${encodeURIComponent(id)}/impact?symbol_id=${encodeURIComponent(target.target_symbol_id)}&index_generation=${target.index_generation}`);
+
+export const analyzeChange = (projectId: string, request: string, target?: ImpactTarget) =>
+  postChange<ImpactReport>(projectId, "analyze", { request, ...target });
+
+export const proposeChange = (projectId: string, request: string, notes: string, steps: PlanStep[], target?: ImpactTarget) =>
   postChange<ChangeProposal>(projectId, "propose", {
+    ...target,
     request,
     notes,
     steps: steps.map(({ action, path, what }) => ({ action, path, what })),

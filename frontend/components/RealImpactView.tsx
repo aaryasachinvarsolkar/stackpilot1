@@ -27,10 +27,35 @@ export function RealImpactView({ flow, canSend, blockedReason, onOpenFile, onSho
   return (
     <div className="h-full overflow-y-auto" data-testid="real-impact">
       <div className="max-w-5xl mx-auto px-6 py-6 space-y-6 text-xs">
+        <section className="space-y-2 rounded-lg border border-slate-800 p-3">
+          <h2 className={heading}>Static dependencies · local index</h2>
+          <button className="text-indigo-300" disabled={!!busy || !!proposal} onClick={() => void flow.selectTarget()}>
+            Load indexed symbols
+          </button>
+          {flow.options && (
+            <select aria-label="Target symbol" className="block w-full p-2 bg-slate-900" disabled={!!busy || !!proposal}
+              value={flow.staticImpact?.target.symbol_id ?? ""} onChange={e => void flow.selectTarget(e.target.value)}>
+              <option value="">File-level request</option>
+              {flow.options.nodes.filter(n => ["function", "method", "class"].includes(n.kind)).map(n =>
+                <option key={n.id} value={n.id}>{n.path} · {n.qualified_name}</option>)}
+            </select>
+          )}
+          {!!flow.options?.meta.omitted_nodes && <p>Symbol list capped at 500 nodes.</p>}
+          {flow.staticImpact && <div className="space-y-2">
+            <p>Potential impact at generation {flow.staticImpact.generation}. Runtime behavior may differ.
+              {" "}{flow.staticImpact.unresolved_count} unresolved references in this project.</p>
+            {!!flow.staticImpact.limit_reasons.length && <p>Partial result ({flow.staticImpact.limit_reasons.join(", ")})</p>}
+            {(["direct", "indirect", "outgoing"] as const).map(group => <div key={group}>
+              <strong className="capitalize">{group} ({flow.staticImpact![group].length})</strong>
+              {flow.staticImpact![group].map(n => <button key={n.symbol_id} onClick={() => onOpenFile(n.path)}
+                className="block text-left text-indigo-300">{n.path} · {n.qualified_name} ({n.kinds.join(", ")})</button>)}
+            </div>)}
+          </div>}
+        </section>
         {!canSend && (
           <div className="flex items-start gap-3 p-3 rounded-lg bg-amber-500/10 border border-amber-400/30 text-amber-200 leading-relaxed" data-testid="impact-blocked">
             <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-            <span>Impact analysis needs a connected model. {blockedReason ?? "The AI provider is not available."}</span>
+            <span>Model suggestions require a connected model. {blockedReason ?? "The AI provider is not available."}</span>
           </div>
         )}
 
@@ -92,7 +117,7 @@ export function RealImpactView({ flow, canSend, blockedReason, onOpenFile, onSho
 
             {impact.summary && (
               <section className="space-y-2">
-                <h2 className={heading}>2. What this change involves</h2>
+                <h2 className={heading}>2. What this change involves · model assessment</h2>
                 <p className="text-slate-200 leading-relaxed whitespace-pre-wrap">{impact.summary}</p>
                 <p className="text-[11px] text-slate-500">
                   Based on {impact.excerpts_used} matching excerpts of your files plus the file list, not a full dependency scan. Check the files below.

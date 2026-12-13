@@ -26,6 +26,8 @@ async def _run(coro):
 
 
 class AnalyzeRequest(BaseModel):
+    target_symbol_id: str | None = Field(None, min_length=1, max_length=64)
+    index_generation: int | None = Field(None, ge=1, strict=True)
     request: str = Field(..., max_length=changes.MAX_REQUEST_CHARS)
 
 
@@ -35,8 +37,7 @@ class PlanStep(BaseModel):
     what: str = Field("", max_length=400)
 
 
-class ProposeRequest(BaseModel):
-    request: str = Field(..., max_length=changes.MAX_REQUEST_CHARS)
+class ProposeRequest(AnalyzeRequest):
     notes: Optional[str] = Field(None, max_length=changes.MAX_REQUEST_CHARS)
     steps: List[PlanStep] = Field(..., max_length=changes.MAX_STEPS)  # the steps of the plan the user approved
 
@@ -53,7 +54,10 @@ class RevertRequest(BaseModel):
 @router.post("/analyze")
 async def analyze_change(payload: AnalyzeRequest, project: Project = Depends(get_project_or_404), db=Depends(get_db)):
     """Read-only: which files a described change affects, how risky it is, and what to decide first."""
-    return await _run(changes.analyze(payload.request, project.root_path, context=(db, project)))
+    return await _run(changes.analyze(
+        payload.request, project.root_path, context=(db, project),
+        target_symbol_id=payload.target_symbol_id, index_generation=payload.index_generation,
+    ))
 
 
 @router.post("/propose")
@@ -62,6 +66,7 @@ async def propose_change(payload: ProposeRequest, project: Project = Depends(get
     return await _run(changes.propose(
         project.id, project.root_path, payload.request, payload.notes or "",
         [step.model_dump() for step in payload.steps], context=(db, project),
+        target_symbol_id=payload.target_symbol_id, index_generation=payload.index_generation,
     ))
 
 

@@ -14,6 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_project_or_404
 from app.api.graph_schemas import GraphResponse
+from app.api.impact_schemas import ImpactResult, Kind
+from app.services.impact import impact_for_project, KINDS
 from app.services.graph import get_graph
 from app.database import get_db
 from app.models.project import Project
@@ -545,6 +547,21 @@ async def import_git_project(
         await db.rollback()
         logger.exception("Failed to import git project %s", clean_name)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=_IMPORT_FAILED)
+
+
+@router.get("/{project_id}/impact", response_model=ImpactResult)
+async def get_project_impact(
+    project: Project = Depends(get_project_or_404),
+    db: AsyncSession = Depends(get_db),
+    symbol_id: str = Query(..., min_length=1, max_length=64),
+    max_depth: int = Query(3, ge=1, le=8),
+    max_nodes: int = Query(100, ge=1, le=500),
+    kind: List[Kind] | None = Query(None),
+    index_generation: int | None = Query(None, ge=1),
+):
+    """Potential static dependents. Repeat kind to filter both directions."""
+    return await impact_for_project(db, project, symbol_id, kinds=kind or KINDS,
+                                    max_depth=max_depth, max_nodes=max_nodes, generation=index_generation)
 
 
 @router.get("/{project_id}/graph", response_model=GraphResponse)

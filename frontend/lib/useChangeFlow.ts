@@ -3,6 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   analyzeChange,
+  loadImpactTargets,
+  loadStaticImpact,
+  type SymbolOptions,
+  type StaticImpact,
   applyChange,
   proposeChange,
   revertChange,
@@ -29,6 +33,12 @@ export function useChangeFlow(projectId: string | null, onFilesChanged?: (paths:
   const [approved, setApproved] = useState<Set<string>>(new Set());
   const [applied, setApplied] = useState<string[]>([]);
   const [reverted, setReverted] = useState(false);
+  const [options, setOptions] = useState<SymbolOptions | null>(null);
+  const [staticImpact, setStaticImpact] = useState<StaticImpact | null>(null);
+  const target = staticImpact ? {
+    target_symbol_id: staticImpact.target.symbol_id,
+    index_generation: staticImpact.generation,
+  } : undefined;
 
   // A reply that arrives after the project changed or the flow was reset is ignored.
   const generation = useRef(0);
@@ -38,6 +48,8 @@ export function useChangeFlow(projectId: string | null, onFilesChanged?: (paths:
   const reset = useCallback(() => {
     generation.current += 1;
     setStage("describe");
+    setStaticImpact(null);
+    setOptions(null);
     setRequest("");
     setNotes("");
     setBusy(null);
@@ -61,13 +73,37 @@ export function useChangeFlow(projectId: string | null, onFilesChanged?: (paths:
     setter(next);
   };
 
+  const selectTarget = async (id?: string) => {
+    if (!projectId || busy || proposal) return;
+    const mine = ++generation.current;
+    setError(null);
+    setStaticImpact(null);
+    setImpact(null);
+    setChosen(new Set());
+    setStage("describe");
+    if (id === "") return;
+    setBusy("Checking static dependencies...");
+    if (id && options) {
+      const result = await loadStaticImpact(projectId, { target_symbol_id: id, index_generation: options.meta.generation });
+      if (mine !== generation.current) return;
+      if (result.data) setStaticImpact(result.data);
+      else setError("The selected symbol is unavailable. Reindex and reload symbols.");
+    } else {
+      const result = await loadImpactTargets(projectId);
+      if (mine !== generation.current) return;
+      setOptions(result.data ?? null);
+      if (!result.ok) setError("A fresh index is required. Index the workspace and reload symbols.");
+    }
+    setBusy(null);
+  };
+
   /** Find the files, the impact and a plan for `request`. Writes nothing. */
   const runAnalyze = async (): Promise<boolean> => {
     if (!projectId || !request.trim() || busy) return false;
     const mine = ++generation.current;
     setBusy("Finding the files involved and planning the change...");
     setError(null);
-    const r = await analyzeChange(projectId, request.trim());
+    const r = await analyzeChange(projectId, request.trim(), target);
     if (mine !== generation.current) return false;
     setBusy(null);
     if (!r.ok || !r.data) {
@@ -88,7 +124,7 @@ export function useChangeFlow(projectId: string | null, onFilesChanged?: (paths:
     setBusy("Writing the exact edits (one file at a time)...");
     setError(null);
     const steps = (impact?.plan ?? []).filter((st) => chosen.has(st.path));
-    const r = await proposeChange(projectId, request.trim(), notes.trim(), steps);
+    const r = await proposeChange(projectId, request.trim(), notes.trim(), steps, target);
     if (mine !== generation.current) return false;
     setBusy(null);
     if (!r.ok || !r.data) {
@@ -114,6 +150,8 @@ export function useChangeFlow(projectId: string | null, onFilesChanged?: (paths:
       setError(r.message ?? "Nothing was written.");
       return false;
     }
+    setStaticImpact(null);
+    setOptions(null);
     setApplied(r.data.applied);
     setReverted(false);
     changedRef.current?.(r.data.applied);
@@ -139,7 +177,7 @@ export function useChangeFlow(projectId: string | null, onFilesChanged?: (paths:
   };
 
   return {
-    projectId,
+    projectId, options, staticImpact, selectTarget,
     stage, setStage,
     request, setRequest,
     notes, setNotes,
