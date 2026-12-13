@@ -48,7 +48,7 @@ def extract_typescript_symbols_and_imports(
                                                  type_only or _has_token(spec, "type")))
         imports.append(ImportReference(
             module, names, namespace is not None, namespace, position(node)[0],
-            scope_key=scope, type_only=type_only, bindings=specs,
+            scope_key=scope, type_only=type_only, bindings=specs, column=position(node)[1],
         ))
 
     def bind_pattern(node, scope, kind):
@@ -97,6 +97,8 @@ def extract_typescript_symbols_and_imports(
             ev.call(node, scope, scope, dynamic=uncertain)
         if kind == "catch_clause":
             bind_pattern(node.child_by_field_name("parameter"), scope, "local")
+        if kind in ("assignment_expression", "augmented_assignment_expression", "for_in_statement"):
+            bind_pattern(node.child_by_field_name("left"), scope, "local")
 
         variable = kind == "variable_declarator"
         field = kind in ("public_field_definition", "field_definition")
@@ -158,10 +160,16 @@ def extract_typescript_symbols_and_imports(
                     if default:
                         visit(default, owner, method)
             ev.bind(scope, ident, symbol_kind.value)
+            block = declaration.parent
+            if block.type == "statement_block" and block.parent.type not in (
+                "function_declaration", "function_expression", "method_definition", "arrow_function",
+            ):
+                ev.bind(scope, ident, "uncertain_block")
             symbols.append(CodeSymbol(
                 name, symbol_kind, position(declaration)[0], declaration.end_point[0] + 1,
                 parent_symbol=None if scope == MODULE_NAME else scope.rsplit(".", 1)[-1],
                 signature=signature, qualified_name=owner, declaration_column=position(ident)[1], scope_key=scope,
+                is_static=method and _has_token(node, "static"),
             ))
             if body and not type_decl:
                 visit(body, owner, method or (definition.type == "arrow_function" and this_known))

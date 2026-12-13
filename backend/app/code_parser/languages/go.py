@@ -56,7 +56,7 @@ def extract_go_symbols_and_imports(
                 specs.append(ev.imported(scope, alias_node or path, module, local))
             imports.append(ImportReference(
                 module, alias=alias, line_number=position(node)[0], scope_key=scope,
-                is_wildcard=alias == ".", bindings=specs,
+                is_wildcard=alias == ".", bindings=specs, column=position(node)[1],
             ))
             return
         if kind == "type_spec":

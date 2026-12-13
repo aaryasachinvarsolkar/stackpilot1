@@ -1,27 +1,28 @@
 import asyncio
 import fnmatch
 import hashlib
-import logging
+import json
 import os
+import re
 import stat
 import time
 import uuid
-from dataclasses import dataclass, field
+from collections import Counter, defaultdict
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Tuple
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.code_parser import detect_language, parse_source
-from app.models.code_chunk import CodeChunk
-from app.models.project import Project, ProjectFile
-
-import re
+from app.code_parser import parse_source
+from app.code_parser.identity import MODULE_NAME, stable_symbol_id
+from app.models import CodeChunk, FileEvidence, Project, ProjectFile, ProjectIndexState, SymbolEdge, SymbolNode
+from app.services import index_state, resolution
+from app.services.index_state import get_project_lock
 from app.services.workspace import IGNORED_DIRS, IGNORED_FILES, resolve_in_project
 
-logger = logging.getLogger(__name__)
 
 _ENV_TEMPLATES = frozenset({".env.example", ".env.sample", ".env.template", ".env.dist"})
 _PROHIBITED_PATTERNS = (
@@ -54,7 +55,7 @@ def is_prohibited_file_name(name: str) -> bool:
 MAX_INDEX_FILE_SIZE_BYTES = 512 * 1024  # 512 KB per file
 MAX_INDEX_FILES = 2_000  # max supported files in one project scan
 MAX_INDEX_TOTAL_BYTES = 20 * 1024 * 1024  # 20 MB total scanned content
-SUPPORTED_EXTENSIONS = frozenset({".py", ".ts", ".tsx", ".js", ".jsx", ".go"})
+SUPPORTED_EXTENSIONS = frozenset({".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go"})
 
 _EXTRA_IGNORED_DIRS = frozenset({
     ".mypy_cache", ".ruff_cache", ".tox", ".gradle", ".terraform", ".cache",
@@ -77,20 +78,12 @@ class IndexingJobStatus:
     started_at: Optional[str] = None
     completed_at: Optional[str] = None
     duration_seconds: Optional[float] = None
+    scan_complete: bool = False
+    files_failed: int = 0
+    excluded_count: int = 0
 
 
-# Process-local locks and job statuses per project ID
-# NOTE: In multi-process deployments, distributed coordination (e.g. Redis locks) would be required.
-_PROJECT_LOCKS: Dict[str, asyncio.Lock] = {}
 _PROJECT_JOBS: Dict[str, IndexingJobStatus] = {}
-_REGISTRY_LOCK = asyncio.Lock()
-
-
-async def get_project_lock(project_id: str) -> asyncio.Lock:
-    async with _REGISTRY_LOCK:
-        if project_id not in _PROJECT_LOCKS:
-            _PROJECT_LOCKS[project_id] = asyncio.Lock()
-        return _PROJECT_LOCKS[project_id]
 
 
 def get_current_job_status(project_id: str) -> IndexingJobStatus:
@@ -107,9 +100,9 @@ def is_link_or_reparse_point(path: str | Path) -> bool:
         if hasattr(os.path, "isjunction") and os.path.isjunction(p_str):
             return True
         st = os.lstat(p_str)
-        if hasattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT") and bool(st.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        if getattr(st, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             return True
-    except (OSError, ValueError):
+    except ValueError:
         return True
     return False
 
@@ -125,259 +118,311 @@ def is_indexable_file(file_name: str) -> bool:
 
 
 def scan_workspace_files(project_root: str | Path) -> Tuple[List[Tuple[str, Path, int]], bool, Optional[str]]:
-    """Walk project workspace and discover supported, safe files.
-
-    Returns: (list_of_(relative_path, resolved_path, size), scan_complete_bool, error_message_if_any)
-    """
+    """Include go.mod in the bounded manifest, but never parse it as Go source."""
     root = Path(project_root).resolve()
     if not root.is_dir():
-        return [], False, "Project root directory not found on disk"
+        return [], False, "missing_root"
 
-    discovered: List[Tuple[str, Path, int]] = []
+    discovered = []
     total_bytes = 0
+    errors = []
 
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        # Filter out symlinks/junctions and ignored directories in place
-        pruned_dirs = []
-        for d in dirnames:
-            full_d = os.path.join(dirpath, d)
-            if d.lower() in _ALL_IGNORED_DIRS or is_link_or_reparse_point(full_d):
-                continue
-            pruned_dirs.append(d)
-        dirnames[:] = pruned_dirs
+    def onerror(_):
+        errors.append("walk_failed")
 
-        for f in filenames:
-            full_f = os.path.join(dirpath, f)
-            if is_link_or_reparse_point(full_f):
-                continue
-            if not is_indexable_file(f):
-                continue
-
+    for directory, dirs, names in os.walk(root, followlinks=False, onerror=onerror):
+        kept = []
+        for name in sorted(dirs):
             try:
-                rel_path = os.path.relpath(full_f, root).replace("\\", "/")
-                resolved = resolve_in_project(root, rel_path)
-            except Exception:
-                continue
-
-            try:
-                st = os.stat(resolved)
-                file_size = st.st_size
+                if name.lower() not in _ALL_IGNORED_DIRS and not is_link_or_reparse_point(Path(directory) / name):
+                    kept.append(name)
             except OSError:
+                onerror(None)
+        dirs[:] = kept
+        for name in sorted(names):
+            if name != "go.mod" and not is_indexable_file(name):
                 continue
-
-            if file_size > MAX_INDEX_FILE_SIZE_BYTES or file_size == 0:
+            path = Path(directory) / name
+            try:
+                if is_link_or_reparse_point(path):
+                    continue
+                relative = path.relative_to(root).as_posix()
+                resolved = resolve_in_project(root, relative)
+                info = resolved.stat()
+                if resolved != path or not stat.S_ISREG(info.st_mode):
+                    continue
+            except (OSError, ValueError, RuntimeError):
+                onerror(None)
                 continue
+            cost = info.st_size if info.st_size <= MAX_INDEX_FILE_SIZE_BYTES else 0
+            if len(discovered) >= MAX_INDEX_FILES or total_bytes + cost > MAX_INDEX_TOTAL_BYTES:
+                return discovered, False, "scan_limit"
+            discovered.append((relative, resolved, info.st_size))
+            total_bytes += cost
+    return discovered, not errors, errors[0] if errors else None
 
-            discovered.append((rel_path, resolved, file_size))
-            total_bytes += file_size
 
-            if len(discovered) >= MAX_INDEX_FILES:
-                return discovered, False, f"Scan file count exceeded limit ({MAX_INDEX_FILES})"
-            if total_bytes >= MAX_INDEX_TOTAL_BYTES:
-                return discovered, False, f"Scan byte volume exceeded limit ({MAX_INDEX_TOTAL_BYTES} bytes)"
+@dataclass
+class Snapshot:
+    sources: dict[str, bytes] = field(default_factory=dict)
+    hashes: dict[str, str] = field(default_factory=dict)
+    modules: dict[str, str] = field(default_factory=dict)
+    errors: list[str] = field(default_factory=list)
+    excluded: int = 0
+    failed: int = 0
 
-    # Stable sorting by relative path
-    discovered.sort(key=lambda x: x[0])
-    return discovered, True, None
+    @property
+    def manifest(self):
+        return hashlib.sha256(json.dumps(self.hashes, sort_keys=True).encode()).hexdigest()
+
+
+def read_snapshot(root):
+    snapshot = Snapshot()
+    paths, complete, reason = scan_workspace_files(root)
+    if not complete:
+        snapshot.errors.append(reason or "scan_failed")
+    for relative, path, size in paths:
+        if size > MAX_INDEX_FILE_SIZE_BYTES:
+            snapshot.excluded += 1
+            if path.name == "go.mod":
+                snapshot.errors.append("module_limit")
+            continue
+        try:
+            if is_link_or_reparse_point(path) or resolve_in_project(root, relative) != path:
+                raise OSError
+            data = path.read_bytes()
+            if len(data) != size:
+                raise OSError
+            if b"\x00" in data and path.name != "go.mod":
+                snapshot.excluded += 1
+                continue
+            text = data.decode("utf-8")
+        except (OSError, ValueError, RuntimeError):
+            snapshot.errors.append(f"read_failed: {relative}")
+            snapshot.failed += 1
+            continue
+        snapshot.hashes[relative] = hashlib.sha256(data).hexdigest()
+        if path.name == "go.mod":
+            match = re.search(r"(?m)^[ \t]*module[ \t]+([^\s]+)", text)
+            snapshot.modules[relative] = match.group(1).strip('"') if match else ""
+        else:
+            snapshot.sources[relative] = data
+    return snapshot
+
+
+def extract_file(pid, path, raw, digest):
+    parsed = parse_source(raw, path)
+    if not parsed.syntax_valid:
+        return None
+    data = asdict(parsed)
+    data.pop("error")
+    data.update(schema_version=index_state.SCHEMA_VERSION, source_sha256=digest,
+                parser_version=index_state.PARSER_VERSION, path=path,
+                module_id=stable_symbol_id(pid, parsed.language, path, "module", MODULE_NAME),
+                line_count=len(split_lines(raw.decode())), unresolved=[],
+                module_chunk=not parsed.symbols and bool(raw.decode().strip()))
+    counts = Counter(s.qualified_name for s in parsed.symbols)
+    for i, symbol in enumerate(data["symbols"]):
+        symbol.pop("docstring")
+        symbol["kind"] = symbol["kind"].value
+        symbol["chunk_index"] = i
+        name = symbol["qualified_name"]
+        segments = name.split(".")
+        symbol["ambiguous"] = any(counts[".".join(segments[:n])] > 1 for n in range(1, len(segments) + 1))
+        symbol["symbol_id"] = stable_symbol_id(pid, parsed.language, path, symbol["kind"], name)
+    return data, [s.docstring for s in parsed.symbols]
+
+
+def chunk_specs(data, raw):
+    text = raw.decode()
+    lines = split_lines(text)
+    for s in data["symbols"]:
+        start, end = s["start_line"], s["end_line"]
+        meta = {key: s[key] for key in ("symbol_id", "qualified_name", "signature", "parent_symbol", "ambiguous")}
+        meta["language"] = data["language"]
+        yield dict(chunk_type=s["kind"], symbol_name=s["name"], start_line=start, end_line=end,
+                   content="\n".join(lines[start-1:end]), metadata_json=meta)
+    if not data["symbols"] and text.strip():
+        yield dict(chunk_type="module", symbol_name=None, start_line=1, end_line=len(lines), content=text,
+                   metadata_json={"language": data["language"], "symbol_id": data["module_id"],
+                                  "qualified_name": MODULE_NAME, "import_count": len(data["imports"]),
+                                  "imports": [imp["module"] for imp in data["imports"][:20]]})
+
+
+def reusable(pf, row, chunks, raw, digest):
+    if not pf or not row or pf.file_hash != digest or row.source_sha256 != digest:
+        return False
+    data = row.evidence
+    if (row.parser_version != index_state.PARSER_VERSION or not isinstance(data, dict)
+            or data.get("parser_version") != row.parser_version or data.get("source_sha256") != digest
+            or data.get("schema_version") != index_state.SCHEMA_VERSION or data.get("path") != pf.file_path
+            or data.get("language") != row.language or row.language != pf.language
+            or data.get("module_id") != stable_symbol_id(pf.project_id, row.language, pf.file_path, "module", MODULE_NAME)
+            or not data.get("syntax_valid") or "module_chunk" not in data or "line_count" not in data
+            or not all(isinstance(data.get(k), list) for k in ("calls", "symbols", "imports", "bases", "bindings"))):
+        return False
+    try:
+        expected = list(chunk_specs(data, raw))
+        if len(expected) != len(chunks):
+            return False
+        for index, spec in enumerate(expected):
+            chunk = chunks[index]
+            meta = spec.pop("metadata_json")
+            if any(getattr(chunk, key) != value for key, value in spec.items()):
+                return False
+            if any(chunk.metadata_json.get(key) != value for key, value in meta.items()):
+                return False
+        return True
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
+async def persist_files(db, pid, snapshot, job):
+    files = {f.file_path: f for f in await db.scalars(select(ProjectFile).where(ProjectFile.project_id == pid))}
+    evidence = {e.file_id: e for e in await db.scalars(select(FileEvidence).where(FileEvidence.project_id == pid))}
+    chunks = defaultdict(dict)
+    for chunk in await db.scalars(select(CodeChunk).where(CodeChunk.project_id == pid)):
+        chunks[chunk.file_id][chunk.chunk_index] = chunk
+
+    for path, raw in snapshot.sources.items():
+        pf = files.get(path)
+        digest = snapshot.hashes[path]
+        row = evidence.get(pf.id) if pf else None
+        if pf and reusable(pf, row, chunks[pf.id], raw, digest):
+            job.files_unchanged += 1
+            continue
+        extracted = extract_file(pid, path, raw, digest)
+        if extracted is None:
+            job.errors.append(f"syntax_error: {path}")
+            job.files_failed += 1
+            continue
+        data, docs = extracted
+        if pf is None:
+            pf = ProjectFile(id=str(uuid.uuid4()), project_id=pid, file_path=path, file_name=Path(path).name)
+            db.add(pf)
+        else:
+            await db.execute(delete(CodeChunk).where(CodeChunk.project_id == pid, CodeChunk.file_id == pf.id))
+        pf.file_hash, pf.file_size_bytes = digest, len(raw)
+        pf.language = data["language"]
+        pf.last_scanned_at = datetime.now(timezone.utc)
+        await db.flush()
+        if row is None:
+            row = FileEvidence(project_id=pid, file_id=pf.id)
+            db.add(row)
+        row.source_sha256, row.language = digest, pf.language
+        row.parser_version, row.evidence = index_state.PARSER_VERSION, data
+        for i, spec in enumerate(chunk_specs(data, raw)):
+            if docs:
+                spec["metadata_json"]["docstring"] = docs[i]
+            db.add(CodeChunk(project_id=pid, file_id=pf.id, chunk_index=i, **spec))
+            job.chunks_created += 1
+        job.files_indexed += 1
+    await db.commit()
+    return set(files) - snapshot.sources.keys()
+
+
+async def publish_graph(db, pid, root, epoch, snapshot, removed, job):
+    # Re-read the complete committed inventory, including unchanged callers.
+    rows = (await db.scalars(select(FileEvidence).where(FileEvidence.project_id == pid)
+                             .execution_options(populate_existing=True))).all()
+    rows = [r for r in rows if r.evidence["path"] in snapshot.sources]
+    if len(rows) != len(snapshot.sources) or {r.evidence["path"]: r.source_sha256 for r in rows} != {
+        p: snapshot.hashes[p] for p in snapshot.sources
+    }:
+        raise ValueError("Incomplete inventory")
+    nodes, edges, counts = resolution.resolve_project(pid, rows, snapshot.modules)
+    # Guard the entire replacement, including cascade cleanup, with a conditional write.
+    state = ProjectIndexState
+    guard = await db.execute(update(state).where(
+        state.project_id == pid, state.mutation_epoch == epoch, state.status == "building",
+    ).values(generation=state.generation + 1))
+    if guard.rowcount != 1:
+        raise RuntimeError("Index invalidated during extraction")
+    await db.execute(delete(SymbolEdge).where(SymbolEdge.project_id == pid))
+    await db.execute(delete(SymbolNode).where(SymbolNode.project_id == pid))
+    if removed:
+        await db.execute(delete(ProjectFile).where(ProjectFile.project_id == pid, ProjectFile.file_path.in_(removed)))
+    db.add_all(nodes)
+    await db.flush()
+    db.add_all(edges)
+    await db.flush()
+    # External editors do not participate in our lock. Verify after the potentially
+    # lengthy graph writes, while the replacement can still be rolled back.
+    verified = await asyncio.to_thread(read_snapshot, root)
+    if verified.errors or verified.manifest != snapshot.manifest:
+        job.errors.extend(verified.errors or ["manifest_changed"])
+        job.files_failed += verified.failed
+        job.scan_complete = False
+        return
+    now = datetime.now(timezone.utc)
+    published = await db.execute(update(state).where(
+        state.project_id == pid, state.mutation_epoch == epoch, state.status == "building",
+    ).values(
+        status="fresh", completed_at=now, manifest_sha256=snapshot.manifest,
+        parser_version=index_state.PARSER_VERSION, resolver_version=index_state.RESOLVER_VERSION,
+        diagnostics={"scan_complete": True, "excluded_count": snapshot.excluded,
+                     "files_scanned": job.files_scanned, "files_indexed": job.files_indexed,
+                     "files_unchanged": job.files_unchanged, "files_removed": len(removed),
+                     "chunks_created": job.chunks_created,
+                     "reason_counts": counts, "unresolved_count": sum(counts.values()),
+                     "node_count": len(nodes), "edge_count": len(edges)},
+    ))
+    if published.rowcount != 1:
+        raise RuntimeError("Index invalidated during publication")
+    await db.execute(update(Project).where(Project.id == pid).values(is_indexed=True, last_indexed_at=now))
+    await db.commit()
+    job.files_removed = len(removed)
+
+
+async def mark_failed(db, pid, job, status):
+    await db.rollback()
+    state = await index_state.state_for_write(db, pid)
+    if state.status == "building":
+        state.status = status
+        state.diagnostics = {"reason_counts": dict(Counter(e.split(":")[0] for e in job.errors)),
+                             "files_failed": job.files_failed, "excluded_count": job.excluded_count}
+        await db.commit()
 
 
 async def index_project_workspace(project: Project, db: AsyncSession) -> IndexingJobStatus:
-    """Run persistent AST indexing on a project workspace.
-
-    Guarantees:
-    - Atomicity per file.
-    - Idempotency when files are unchanged.
-    - Stale chunk replacement when modified.
-    - Cleanup of stale records only when scan was fully completed.
-    - Zero source content or secret leakage in errors.
-    """
-    lock = await get_project_lock(project.id)
+    pid, root = project.id, project.root_path
+    lock = await get_project_lock(pid)
     if lock.locked():
         raise RuntimeError("An indexing job is already in progress for this project.")
-
     async with lock:
-        start_time = time.monotonic()
-        started_iso = datetime.now(timezone.utc).isoformat()
-        job = IndexingJobStatus(
-            project_id=project.id,
-            status="running",
-            started_at=started_iso,
-        )
-        _PROJECT_JOBS[project.id] = job
-
+        start = time.monotonic()
+        job = IndexingJobStatus(pid, status="running", started_at=datetime.now(timezone.utc).isoformat())
+        _PROJECT_JOBS[pid] = job
         try:
-            candidates, scan_complete, scan_err = scan_workspace_files(project.root_path)
-            if scan_err:
-                job.errors.append(f"Scan note: {scan_err}")
-
-            job.files_scanned = len(candidates)
-
-            # Query existing ProjectFile records for this project
-            res = await db.execute(select(ProjectFile).where(ProjectFile.project_id == project.id))
-            existing_files = {pf.file_path: pf for pf in res.scalars().all()}
-
-            processed_rel_paths: Set[str] = set()
-
-            for rel_path, abs_path, file_size in candidates:
-                try:
-                    # Read bytes
-                    try:
-                        content_bytes = abs_path.read_bytes()
-                    except Exception as exc:
-                        job.errors.append(f"Could not read {rel_path}: {exc.__class__.__name__}")
-                        continue
-
-                    # Check for binary NUL bytes
-                    if b"\x00" in content_bytes:
-                        continue
-
-                    current_hash = hashlib.sha256(content_bytes).hexdigest()
-                    pf = existing_files.get(rel_path)
-
-                    # Check if unchanged
-                    if pf and pf.file_hash == current_hash:
-                        chunk_count_res = await db.execute(
-                            select(func.count()).select_from(CodeChunk).where(CodeChunk.file_id == pf.id)
-                        )
-                        chunk_count = chunk_count_res.scalar() or 0
-                        if chunk_count > 0:
-                            job.files_unchanged += 1
-                            processed_rel_paths.add(rel_path)
-                            continue
-
-                    # Parse AST with Tree-sitter
-                    lang = detect_language(rel_path) or "plaintext"
-                    parsed = parse_source(content_bytes, rel_path, language=lang)
-                    if not parsed.syntax_valid and parsed.error:
-                        job.errors.append(f"Syntax warning in {rel_path}: {parsed.error}")
-
-                    # Decode text into lines
-                    text_content = content_bytes.decode("utf-8", errors="replace")
-                    lines = split_lines(text_content)
-                    total_lines = len(lines)
-
-                    chunks_data = []
-                    if parsed.symbols:
-                        for sym in parsed.symbols:
-                            s_line = max(1, min(sym.start_line, total_lines))
-                            e_line = max(s_line, min(sym.end_line, total_lines))
-                            chunk_text = "\n".join(lines[s_line - 1 : e_line])
-                            chunks_data.append({
-                                "chunk_type": sym.kind.value,
-                                "symbol_name": sym.name,
-                                "start_line": s_line,
-                                "end_line": e_line,
-                                "content": chunk_text,
-                                "metadata_json": {
-                                    "parent_symbol": sym.parent_symbol,
-                                    "signature": sym.signature,
-                                    "docstring": sym.docstring,
-                                    "language": parsed.language,
-                                },
-                            })
-                    else:
-                        # Module chunk for files with content but no extracted symbols (scripts, imports only)
-                        non_empty_lines = [l for l in lines if l.strip()]
-                        if non_empty_lines:
-                            chunks_data.append({
-                                "chunk_type": "module",
-                                "symbol_name": None,
-                                "start_line": 1,
-                                "end_line": total_lines,
-                                "content": text_content,
-                                "metadata_json": {
-                                    "language": parsed.language,
-                                    "import_count": len(parsed.imports),
-                                    "imports": [imp.module for imp in parsed.imports[:20]],
-                                },
-                            })
-
-                    # Atomic file update
-                    async with db.begin_nested() if db.in_transaction() else db.begin():
-                        now_utc = datetime.now(timezone.utc)
-                        if not pf:
-                            pf = ProjectFile(
-                                id=str(uuid.uuid4()),
-                                project_id=project.id,
-                                file_path=rel_path,
-                                file_name=Path(rel_path).name,
-                                file_size_bytes=len(content_bytes),
-                                language=parsed.language,
-                                file_hash=current_hash,
-                                last_scanned_at=now_utc,
-                            )
-                            db.add(pf)
-                            await db.flush()
-                            existing_files[rel_path] = pf
-                        else:
-                            pf.file_size_bytes = len(content_bytes)
-                            pf.language = parsed.language
-                            pf.file_hash = current_hash
-                            pf.last_scanned_at = now_utc
-                            await db.execute(delete(CodeChunk).where(CodeChunk.file_id == pf.id))
-                            await db.flush()
-
-                        for idx, c_info in enumerate(chunks_data):
-                            chunk_obj = CodeChunk(
-                                id=str(uuid.uuid4()),
-                                project_id=project.id,
-                                file_id=pf.id,
-                                chunk_index=idx,
-                                chunk_type=c_info["chunk_type"],
-                                symbol_name=c_info["symbol_name"],
-                                start_line=c_info["start_line"],
-                                end_line=c_info["end_line"],
-                                content=c_info["content"],
-                                metadata_json=c_info["metadata_json"],
-                            )
-                            db.add(chunk_obj)
-                        await db.flush()
-
-                    await db.commit()
-                    job.files_indexed += 1
-                    job.chunks_created += len(chunks_data)
-                    processed_rel_paths.add(rel_path)
-
-                except Exception as file_exc:
-                    await db.rollback()
-                    logger.warning("Error indexing file %s: %s", rel_path, file_exc)
-                    job.errors.append(f"Failed to index {rel_path}: {file_exc.__class__.__name__}")
-
-            # Stale file cleanup: ONLY when the scan completed cleanly
-            if scan_complete:
-                for old_path, old_pf in list(existing_files.items()):
-                    if old_path not in processed_rel_paths:
-                        # File was deleted or is no longer eligible on disk
-                        try:
-                            async with db.begin_nested() if db.in_transaction() else db.begin():
-                                await db.execute(delete(CodeChunk).where(CodeChunk.file_id == old_pf.id))
-                                await db.delete(old_pf)
-                            await db.commit()
-                            job.files_removed += 1
-                        except Exception as del_exc:
-                            await db.rollback()
-                            job.errors.append(f"Failed to remove stale file {old_path}: {del_exc.__class__.__name__}")
-
-            # Completion state
-            duration = round(time.monotonic() - start_time, 4)
-            job.duration_seconds = duration
-            job.completed_at = datetime.now(timezone.utc).isoformat()
-
+            state = await index_state.state_for_write(db, pid)
+            epoch = state.mutation_epoch
+            state.status, state.diagnostics = "building", {}
+            await db.execute(update(Project).where(Project.id == pid).values(is_indexed=False))
+            await db.commit()
+            snapshot = await asyncio.to_thread(read_snapshot, root)
+            job.files_scanned = len(snapshot.sources) + snapshot.failed
+            job.files_failed = snapshot.failed
+            job.excluded_count = snapshot.excluded
+            job.scan_complete = not snapshot.errors
+            job.errors.extend(snapshot.errors)
+            removed = await persist_files(db, pid, snapshot, job)
+            if not job.errors:
+                await publish_graph(db, pid, root, epoch, snapshot, removed, job)
             if job.errors:
                 job.status = "completed_with_errors"
-                # Do not mark is_indexed=True when errors prevented complete indexing
+                await mark_failed(db, pid, job, "incomplete")
             else:
                 job.status = "completed"
-                project.is_indexed = True
-                project.last_indexed_at = datetime.now(timezone.utc)
-                await db.commit()
-
-        except Exception as fatal_exc:
-            await db.rollback()
-            logger.exception("Fatal error during indexing of project %s", project.id)
+        except asyncio.CancelledError:
             job.status = "failed"
-            job.duration_seconds = round(time.monotonic() - start_time, 4)
+            job.errors.append("cancelled")
+            await mark_failed(db, pid, job, "failed")
+            raise
+        except Exception as exc:
+            job.status = "failed"
+            job.errors.append(f"index_failed: {type(exc).__name__}")
+            await mark_failed(db, pid, job, "failed")
+        finally:
+            job.duration_seconds = round(time.monotonic() - start, 4)
             job.completed_at = datetime.now(timezone.utc).isoformat()
-            job.errors.append(f"Fatal indexing failure: {fatal_exc.__class__.__name__}")
-
         return job

@@ -53,7 +53,7 @@ def extract_python_symbols_and_imports(
                 bind_pattern(part, scope, kind)
 
     def read_import(node, scope):
-        line, _ = position(node)
+        line, column = position(node)
         module = text(node.child_by_field_name("module_name"))
         specs = []
         names = []
@@ -64,7 +64,7 @@ def extract_python_symbols_and_imports(
                 local = text(alias) or original.split(".")[0]
                 spec = ev.imported(scope, alias or item, original, local)
                 imports.append(ImportReference(original, alias=text(alias) or None, line_number=line,
-                                               scope_key=scope, bindings=[spec]))
+                                               scope_key=scope, bindings=[spec], column=column))
             else:
                 local = text(alias) or original
                 names.append(local)
@@ -73,7 +73,8 @@ def extract_python_symbols_and_imports(
             wildcard = any(c.type == "wildcard_import" for c in node.named_children)
             imports.append(ImportReference(
                 module, names, wildcard, line_number=line, scope_key=scope,
-                relative_level=len(module) - len(module.lstrip(".")), bindings=specs,
+                relative_level=len(module) - len(module.lstrip(".")), bindings=specs, is_from=True,
+                column=column,
             ))
 
     def visit(node, scope=MODULE_NAME, caller=MODULE_NAME, in_class=False):
@@ -90,6 +91,7 @@ def extract_python_symbols_and_imports(
             owner = qualify(scope, name)
             body = node.child_by_field_name("body")
             is_class = kind == "class_definition"
+            receiver = None
             if is_class:
                 symbol_kind = SymbolKind.CLASS
                 bases = node.child_by_field_name("superclasses")
@@ -105,6 +107,16 @@ def extract_python_symbols_and_imports(
                 if result:
                     signature += f" -> {text(result)}"
                 if params:
+                    if in_class and params.named_children:
+                        decorators = [text(c) for c in node.parent.named_children if c.type == "decorator"]
+                        first = params.named_children[0]
+                        if first.type == "typed_parameter":
+                            first = first.named_children[0]
+                        if first.type == "identifier" and (
+                            (text(first) == "self" and not decorators)
+                            or (text(first) == "cls" and decorators == ["@classmethod"])
+                        ):
+                            receiver = text(first)
                     for param in params.named_children:
                         bind_pattern(param, owner, "parameter")
                         default = param.child_by_field_name("value")
@@ -115,6 +127,7 @@ def extract_python_symbols_and_imports(
                 name, symbol_kind, position(node)[0], node.end_point[0] + 1,
                 parent_symbol=None if scope == MODULE_NAME else scope.rsplit(".", 1)[-1],
                 signature=signature, docstring=_extract_docstring(body, source_bytes),
+                receiver_name=receiver,
                 qualified_name=owner, declaration_column=position(ident or node)[1], scope_key=scope,
             ))
             if body:

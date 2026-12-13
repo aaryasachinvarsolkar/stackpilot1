@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from app.api.deps import get_project_or_404
 from app.config import settings
 from app.models.project import Project
+from app.services.index_state import workspace_mutation
 from app.services.workspace import (
     IGNORED_DIRS,
     IGNORED_FILES,
@@ -314,7 +315,8 @@ async def save_file_content(payload: FileSaveRequest, project: Project = Depends
         raise _missing_file_error(payload.path)
 
     try:
-        new_sha256 = replace_existing_file(full_path, data, base_sha256)
+        async with workspace_mutation(project.id):
+            new_sha256 = replace_existing_file(full_path, data, base_sha256)
     except FileMissingError:
         raise _missing_file_error(payload.path)
     except FileChangedError:

@@ -32,6 +32,7 @@ class CodeSymbol:
     receiver_type: Optional[str] = None
     receiver_pointer: bool = False
     export_names: tuple[str, ...] = ()
+    is_static: bool = False
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,8 @@ class ImportReference:
     relative_level: int = 0
     type_only: bool = False
     bindings: List[ImportBinding] = field(default_factory=list)
+    is_from: bool = False
+    column: int = 1
 
 
 @dataclass(frozen=True)

@@ -15,6 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_project_or_404
 from app.database import get_db
 from app.models.project import Project
+from app.models.symbol_graph import ProjectIndexState
+from app.services.index_state import known_status
 from app.config import settings
 from app.services.workspace import (
     ArchiveError,
@@ -218,14 +220,14 @@ class ProjectResponse(BaseModel):
     created_at: str
 
 
-def to_response(p: Project) -> ProjectResponse:
+def to_response(p: Project, state: ProjectIndexState | None = None) -> ProjectResponse:
     on_disk = count_workspace_files(p.root_path)
     return ProjectResponse(
         id=p.id,
         name=p.name,
         description=p.description,
         root_path=p.root_path,
-        is_indexed=p.is_indexed,
+        is_indexed=bool(on_disk is not None and p.is_indexed and known_status(state) == "fresh"),
         languages=p.languages or [],
         file_count=on_disk or 0,
         workspace_exists=on_disk is not None,
@@ -254,8 +256,10 @@ def scaffold_starter_project(root_path: str, template: str) -> List[str]:
 @router.get("", response_model=List[ProjectResponse])
 async def list_projects(db: AsyncSession = Depends(get_db)):
     """List registered projects. Read-only: this never creates or modifies anything."""
-    result = await db.execute(select(Project).order_by(Project.created_at.desc()))
-    return [to_response(p) for p in result.scalars().all()]
+    result = await db.execute(
+        select(Project, ProjectIndexState).outerjoin(ProjectIndexState).order_by(Project.created_at.desc())
+    )
+    return [to_response(p, state) for p, state in result]
 
 
 @router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
@@ -324,9 +328,9 @@ async def create_project(payload: ProjectCreateRequest, db: AsyncSession = Depen
 
 
 @router.get("/{project_id}", response_model=ProjectResponse)
-async def get_project(project: Project = Depends(get_project_or_404)):
+async def get_project(project: Project = Depends(get_project_or_404), db: AsyncSession = Depends(get_db)):
     """Retrieve details for a specific project by UUID or name."""
-    return to_response(project)
+    return to_response(project, await db.get(ProjectIndexState, project.id))
 
 
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)

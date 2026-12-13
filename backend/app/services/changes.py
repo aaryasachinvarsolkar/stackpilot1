@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from app.services import grounding, llm
+from app.services.index_state import run_mutation
 from app.services.workspace import UnsafePathError, resolve_in_project
 
 logger = logging.getLogger("stackpilot.changes")
@@ -590,6 +591,8 @@ def _remove_created(full: Path, created_dirs: List[str], root_real: str) -> None
 
 
 def _apply_sync(proposal: Proposal, approved: List[str], root_real: str) -> Dict[str, Any]:
+    if proposal.status != "proposed":
+        raise ChangeError("already_done", f"This proposal was already {proposal.status}.")
     from app.api.files import FileChangedError, FileMissingError, replace_existing_file  # lazy: app.api imports this module
 
     targets: Dict[str, Path] = {}
@@ -642,10 +645,12 @@ async def apply(project_id: str, project_root: str, proposal_id: str, paths: Seq
             approved.append(path)
     if not approved:
         raise ChangeError("nothing_approved", "Approve at least one file.")
-    return await asyncio.to_thread(_apply_sync, proposal, approved, _root_real(project_root))
+    return await run_mutation(project_id, _apply_sync, proposal, approved, _root_real(project_root))
 
 
 def _revert_sync(proposal: Proposal, root_real: str) -> Dict[str, Any]:
+    if proposal.status != "applied":
+        raise ChangeError("not_applied", "Only an applied change can be reverted.")
     from app.api.files import replace_existing_file  # lazy: app.api imports this module
 
     targets: Dict[str, Path] = {}
@@ -678,6 +683,6 @@ async def revert(project_id: str, project_root: str, proposal_id: str) -> Dict[s
     if proposal.status != "applied":
         raise ChangeError("not_applied", "Only an applied change can be reverted.")
     try:
-        return await asyncio.to_thread(_revert_sync, proposal, _root_real(project_root))
+        return await run_mutation(project_id, _revert_sync, proposal, _root_real(project_root))
     except (FileChangedError, FileMissingError, OSError):
         raise ChangeError("revert_failed", "A file could not be restored. Check the project files.") from None
