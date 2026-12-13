@@ -248,11 +248,18 @@ def _analyze_messages(request: str, excerpts: Sequence[Any], tree: Sequence[str]
     return system, user
 
 
-async def analyze(request: str, project_root: str) -> Dict[str, Any]:
+async def _retrieve(context, root, question, limit, budget):
+    if context is None:
+        return await asyncio.to_thread(grounding.retrieve_context, root, question, limit, budget)
+    db, project = context
+    return await grounding.retrieve_for_project(db, project, question, max_excerpts=limit, max_chars=budget)
+
+
+async def analyze(request: str, project_root: str, *, context=None) -> Dict[str, Any]:
     request = _clean_request(request)
     _check_sendable()
     root_real = _root_real(project_root)
-    retrieved = await asyncio.to_thread(grounding.retrieve_context, root_real, request, ANALYZE_EXCERPTS, ANALYZE_CHARS)
+    retrieved = await _retrieve(context, root_real, request, ANALYZE_EXCERPTS, ANALYZE_CHARS)
     if retrieved.problem:
         raise ChangeError("retrieval_failed", "The project's files could not be read, so nothing was sent to the model.")
     tree = await asyncio.to_thread(grounding.list_project_files, root_real, TREE_LIMIT)
@@ -344,12 +351,12 @@ def _overview(steps: Sequence[Dict[str, str]]) -> str:
     return "\n".join(f"- {s['action']} {s['path']}: {s['what']}" for s in steps)
 
 
-def _context_blocks(root_real: str, source: _Source, request: str, what: str, nonce: str) -> str:
+def _context_blocks(source: _Source, nonce: str, found) -> str:
     """The file whole if it is small, else only the parts that match the request (so the prompt stays small)."""
     if len(source.text) <= WHOLE_FILE_CHARS:
         return f"<<<FILE {nonce} path={source.path} part=whole>>>\n{source.text}\n<<<END {nonce}>>>"
-    found = grounding.retrieve_context(root_real, f"{request} {what} {source.path}", 12, WINDOW_CHARS)
-    parts = [e for e in found.excerpts if e.path == source.path]
+    digest = hashlib.sha256(source.raw).hexdigest()
+    parts = [e for e in found.excerpts if e.path == source.path and e.file_sha256 == digest]
     if not parts:
         raise ChangeError("file_too_large", f"'{source.path}' is large and no part of it matched the request well enough to edit. Name the function or section in your notes.")
     return "\n\n".join(
@@ -461,13 +468,16 @@ def _build_create(root_real: str, path: str, content: Any, explanation: str) -> 
     )
 
 
-def _prepare_step(root_real: str, request: str, notes: str, overview: str, step: Dict[str, str]):
-    """Everything about one step that reads project files (run in a worker thread): returns (messages, builder)."""
+async def _prepare_step(root_real, request, notes, overview, step, context):
+    query = f"{request} {step['what']} {step['path']}"
     nonce_seed = [request, notes, overview, step["what"]]
     if step["action"] == "modify":
-        source = _read_source(root_real, step["path"])
+        source = await asyncio.to_thread(_read_source, root_real, step["path"])
+        found = None
+        if len(source.text) > WHOLE_FILE_CHARS:
+            found = await _retrieve(context, root_real, query, 12, WINDOW_CHARS)
         nonce = _nonce(*nonce_seed, source.text, source.path)
-        blocks = _context_blocks(root_real, source, request, step["what"], nonce)
+        blocks = _context_blocks(source, nonce, found)
         messages = _modify_messages(request, notes, overview, step, blocks, nonce)
 
         def build(raw: Dict[str, Any]) -> FileChange:
@@ -476,7 +486,7 @@ def _prepare_step(root_real: str, request: str, notes: str, overview: str, step:
 
         return messages, build
 
-    found = grounding.retrieve_context(root_real, f"{request} {step['what']} {step['path']}", CREATE_CONTEXT_EXCERPTS, CREATE_CONTEXT_CHARS)
+    found = await _retrieve(context, root_real, query, CREATE_CONTEXT_EXCERPTS, CREATE_CONTEXT_CHARS)
     nonce = _nonce(*nonce_seed, *(e.text for e in found.excerpts), *(e.path for e in found.excerpts))
     examples = "\n\n".join(f"<<<EXAMPLE {nonce} path={e.path}>>>\n{e.text}\n<<<END {nonce}>>>" for e in found.excerpts)
     messages = _create_messages(request, notes, overview, step, examples, nonce)
@@ -487,7 +497,7 @@ def _prepare_step(root_real: str, request: str, notes: str, overview: str, step:
     return messages, build_new
 
 
-async def propose(project_id: str, project_root: str, request: str, notes: str, steps: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+async def propose(project_id: str, project_root: str, request: str, notes: str, steps: Sequence[Dict[str, Any]], *, context=None) -> Dict[str, Any]:
     request = _clean_request(request)
     notes = _text(notes, MAX_REQUEST_CHARS)
     if not steps:
@@ -516,7 +526,7 @@ async def propose(project_id: str, project_root: str, request: str, notes: str, 
     for step in clean:
         path = step["path"]
         try:
-            messages, build = await asyncio.to_thread(_prepare_step, root_real, request, notes, overview, step)
+            messages, build = await _prepare_step(root_real, request, notes, overview, step, context)
             raw = await _ask_model(messages[0], messages[1], EDIT_MAX_TOKENS)
             changes[path] = await asyncio.to_thread(build, raw)
         except ChangeError as err:

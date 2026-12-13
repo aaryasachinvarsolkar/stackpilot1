@@ -66,7 +66,7 @@ def known_status(state, previously_indexed=False):
     return state.status
 
 
-async def check_freshness(project, db):
+async def check_freshness(project, db, *, persist=True):
     """Return the live status, including external edits that bypassed our write routes."""
     from app.services.indexer import read_snapshot
 
@@ -94,6 +94,8 @@ async def check_freshness(project, db):
             if actual != expected:
                 status = "needs_reindex"
                 break
+    if status != "fresh" and not persist:
+        return status
     if status != "fresh":
         reason = {"incomplete": "scan_failed", "dirty": "manifest_changed",
                   "needs_reindex": "inventory_mismatch"}[status]

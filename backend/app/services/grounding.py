@@ -1,6 +1,6 @@
 """Grounded, read-only Q&A: from a question to an answer whose citations have been checked.
 
-`answer_grounded` is the only place that orchestrates retrieval. In this order, stopping at the first step that fails:
+Both chat entry points use the same ordered checks, stopping at the first step that fails:
   1. configuration and consent (`llm.send_blocker`). Until both pass NO project file is read and nothing is sent;
   2. local retrieval of at most 8 bounded, redacted excerpts, in a worker thread (`retrieval.retrieve`);
   3. no excerpt means `not_in_context`, and the provider is NOT called;
@@ -367,13 +367,47 @@ def load_permitted_file(root_real: str, relative: str) -> Optional[Any]:
     return loaded
 
 
+def permitted_paths(root):
+    for path, absolute in retrieval._walk(root, Counter()):
+        if not retrieval.is_prohibited_file_name(path.rsplit("/", 1)[-1]) and not retrieval._is_link_like(absolute):
+            yield path
+
+
+safe_signature = retrieval.safe_signature
+
+
+async def retrieve_for_project(db, project, question, *, max_excerpts=8, max_chars=24000, ranker=None):
+    """Local read only. Provider-facing callers must gate this on consent first."""
+    from dataclasses import replace
+    from app.services import indexed_retrieval
+
+    result = await indexed_retrieval.search(
+        retrieval, db, project, question, max_excerpts=max_excerpts, max_chars=max_chars, ranker=ranker,
+    )
+    if result is not None:
+        return result
+    disk = await asyncio.to_thread(retrieve_context, project.root_path, question, max_excerpts, max_chars)
+    return replace(disk, excerpts=tuple(retrieval.ProjectExcerpt(**vars(e)) for e in disk.excerpts))
+
+
 async def answer_grounded(question: str, project_root: str) -> GroundedAnswer:
     """Answer `question` from the project's own files. Never raises for provider, reply or file problems."""
+    return await _answer(question, project_root)
+
+
+async def answer_for_project(question, project, db):
+    return await _answer(question, project.root_path, project, db)
+
+
+async def _answer(question, project_root, project=None, db=None):
     blocker = llm.send_blocker()
     if blocker:  # nothing is read and nothing is sent until configuration AND consent are in place
         return _unavailable(blocker, "not_sendable")
 
-    retrieved = await asyncio.to_thread(retrieval.retrieve, project_root, question)
+    if project is None:
+        retrieved = await asyncio.to_thread(retrieval.retrieve, project_root, question)
+    else:
+        retrieved = await retrieve_for_project(db, project, question)
     if retrieved.problem:
         return _unavailable("The project's files could not be read, so nothing was sent to the model and no answer was produced.", "retrieval_failed")
     if not retrieved.excerpts:

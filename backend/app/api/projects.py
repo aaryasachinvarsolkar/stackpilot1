@@ -3,16 +3,18 @@ import logging
 import os
 import shutil
 import uuid
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, Query, status, UploadFile, File, Form
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_project_or_404
+from app.api.graph_schemas import GraphResponse
+from app.services.graph import get_graph
 from app.database import get_db
 from app.models.project import Project
 from app.models.symbol_graph import ProjectIndexState
@@ -28,7 +30,6 @@ from app.services.workspace import (
     validate_project_name,
     detect_project_languages,
     extract_zip_archive,
-    build_project_graph,
     parse_github_url,
 )
 
@@ -546,8 +547,16 @@ async def import_git_project(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=_IMPORT_FAILED)
 
 
-@router.get("/{project_id}/graph")
-async def get_project_graph(project: Project = Depends(get_project_or_404)):
-    """Generate architecture and module dependency graph for the project."""
-    return build_project_graph(project.root_path)
+@router.get("/{project_id}/graph", response_model=GraphResponse)
+async def get_project_graph(
+    project: Project = Depends(get_project_or_404),
+    db: AsyncSession = Depends(get_db),
+    level: Literal["file", "symbol"] = "file",
+    symbol_id: str | None = Query(None, min_length=1, max_length=64),
+    depth: int = Query(1, ge=1, le=2),
+    max_nodes: int = Query(60, ge=1, le=500),
+    max_links: int = Query(80, ge=1, le=1000),
+):
+    """File inventory or verified relationships. Local symbol neighborhoods include both directions."""
+    return await get_graph(db, project, level, symbol_id, depth, max_nodes, max_links)
 

@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.api.deps import get_project_or_404
+from app.database import get_db
 from app.models.project import Project
 from app.services import changes
 
@@ -50,15 +51,18 @@ class RevertRequest(BaseModel):
 
 
 @router.post("/analyze")
-async def analyze_change(payload: AnalyzeRequest, project: Project = Depends(get_project_or_404)):
+async def analyze_change(payload: AnalyzeRequest, project: Project = Depends(get_project_or_404), db=Depends(get_db)):
     """Read-only: which files a described change affects, how risky it is, and what to decide first."""
-    return await _run(changes.analyze(payload.request, project.root_path))
+    return await _run(changes.analyze(payload.request, project.root_path, context=(db, project)))
 
 
 @router.post("/propose")
-async def propose_change(payload: ProposeRequest, project: Project = Depends(get_project_or_404)):
+async def propose_change(payload: ProposeRequest, project: Project = Depends(get_project_or_404), db=Depends(get_db)):
     """Build exact edits (with diffs) for the chosen files. Nothing is written."""
-    return await _run(changes.propose(project.id, project.root_path, payload.request, payload.notes or "", [step.model_dump() for step in payload.steps]))
+    return await _run(changes.propose(
+        project.id, project.root_path, payload.request, payload.notes or "",
+        [step.model_dump() for step in payload.steps], context=(db, project),
+    ))
 
 
 @router.post("/apply")

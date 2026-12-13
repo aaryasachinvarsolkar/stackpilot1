@@ -25,6 +25,8 @@ class Candidate:
     origin: Literal["indexed", "disk"]
     complete: bool
     text: str
+    qualified_name: str | None = None
+    signature: str | None = None
 
 
 @dataclass(frozen=True)

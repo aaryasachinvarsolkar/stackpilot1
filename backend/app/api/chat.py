@@ -11,7 +11,7 @@ from app.api.deps import get_project_or_404
 from app.database import get_db
 from app.models.conversation import Conversation, Message
 from app.models.project import Project
-from app.services.grounding import answer_grounded, CITATION_INVALID
+from app.services.grounding import answer_for_project, CITATION_INVALID
 from app.services.llm import provider_status
 
 router = APIRouter(prefix="/api/projects/{project_id}/chat", tags=["chat"])
@@ -169,7 +169,7 @@ async def send_chat_message(
         conv = (await db.execute(stmt)).scalars().first()
 
     # No database write is pending while the provider is being waited for.
-    answer = await answer_grounded(payload.message, project.root_path)
+    answer = await answer_for_project(payload.message, project, db)
 
     if conv is None:
         conv = Conversation(id=str(uuid.uuid4()), project_id=project.id, title="Engineering Session")

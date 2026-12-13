@@ -331,95 +331,17 @@ def parse_github_url(url: str) -> tuple[str, str]:
     return owner, repo
 
 
-def build_project_graph(project_root: str | Path) -> dict:
-    """Analyze real project files and construct a dependency/architecture graph.
-
-    Returns nodes, links, and layer summaries.
-    """
-    root = Path(project_root).resolve()
-    if not root.is_dir():
-        return {"nodes": [], "links": [], "summary": "Empty project"}
-
-    nodes = []
-    links = []
-    node_ids = set()
-
-    for _dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        dirnames[:] = [d for d in dirnames if d not in IGNORED_DIRS]
-        for f in filenames:
-            if f.endswith((".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".json")):
-                full_path = os.path.join(_dirpath, f)
-                rel_path = os.path.relpath(full_path, root).replace("\\", "/")
-
-                # Categorize node
-                lower_p = rel_path.lower()
-                if "main" in lower_p or "app." in lower_p or "index" in lower_p or "server" in lower_p:
-                    node_type = "entry"
-                elif "api" in lower_p or "route" in lower_p or "controller" in lower_p:
-                    node_type = "api"
-                elif "model" in lower_p or "schema" in lower_p or "entity" in lower_p:
-                    node_type = "model"
-                elif "service" in lower_p or "core" in lower_p or "util" in lower_p or "lib" in lower_p:
-                    node_type = "service"
-                elif "component" in lower_p or "view" in lower_p:
-                    node_type = "component"
-                else:
-                    node_type = "module"
-
-                node_id = rel_path
-                node_ids.add(node_id)
-                nodes.append({
-                    "id": node_id,
-                    "label": f,
-                    "path": rel_path,
-                    "type": node_type,
-                })
-
-                # Try scanning import statements for links
-                try:
-                    with open(full_path, "r", encoding="utf-8", errors="replace") as fh:
-                        lines = fh.readlines()
-                    for line in lines[:80]:
-                        s = line.strip()
-                        # Python: from app.api import routes / from .database import get_db
-                        if s.startswith("from ") or s.startswith("import "):
-                            target_match = re.search(r"(?:from\s+([.\w]+)|import\s+([.\w]+))", s)
-                            if target_match:
-                                target_raw = (target_match.group(1) or target_match.group(2) or "").replace(".", "/")
-                                for existing_id in list(node_ids):
-                                    if target_raw and (target_raw in existing_id or existing_id in target_raw) and existing_id != node_id:
-                                        links.append({
-                                            "source": node_id,
-                                            "target": existing_id,
-                                            "type": "import",
-                                        })
-                        # JS/TS: import ... from './...'
-                        elif s.startswith("import ") and "from" in s:
-                            ts_match = re.search(r"from\s+['\"]([./\w-]+)['\"]", s)
-                            if ts_match:
-                                raw_sub = ts_match.group(1).lstrip("./")
-                                for existing_id in list(node_ids):
-                                    if raw_sub and raw_sub in existing_id and existing_id != node_id:
-                                        links.append({
-                                            "source": node_id,
-                                            "target": existing_id,
-                                            "type": "import",
-                                        })
-                except Exception:
-                    pass
-
-    # Deduplicate links
-    dedup_links = []
-    seen = set()
-    for l in links:
-        key = (l["source"], l["target"])
-        if key not in seen:
-            seen.add(key)
-            dedup_links.append(l)
-
-    return {
-        "nodes": nodes[:60],
-        "links": dedup_links[:80],
-        "summary": f"Analyzed {len(nodes)} modules with {len(dedup_links)} dependency connections",
-    }
+def file_role(path: str) -> str:
+    """Display categories only. Dependency evidence comes from the persistent graph."""
+    lower = path.lower()
+    for role, hints in (
+        ("entry", ("main", "app.", "index", "server")),
+        ("api", ("api", "route", "controller")),
+        ("model", ("model", "schema", "entity")),
+        ("service", ("service", "core", "util", "lib")),
+        ("component", ("component", "view")),
+    ):
+        if any(hint in lower for hint in hints):
+            return role
+    return "module"
 

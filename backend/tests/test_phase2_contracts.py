@@ -15,6 +15,10 @@ async def test_existing_graph_contract(async_client, project):
     from pathlib import Path
 
     write_workspace(Path(project["root_path"]))
+    inventory = (await async_client.get(f"/api/projects/{project['id']}/graph")).json()
+    assert inventory["meta"]["inventory_only"] and inventory["links"] == []
+    indexed = await async_client.post(f"/api/projects/{project['id']}/index")
+    assert indexed.json()["freshness"] == "fresh"
     response = await async_client.get(f"/api/projects/{project['id']}/graph")
     assert response.status_code == 200
     graph = response.json()
@@ -24,7 +28,7 @@ async def test_existing_graph_contract(async_client, project):
     for node in graph["nodes"]:
         assert all(isinstance(node[key], str) for key in ("id", "label", "type", "path"))
         assert node["id"] == node["path"]
-    # Reciprocal imports exercise the legacy link shape regardless of file order.
+    # Verified reciprocal imports exercise the original frontend link shape.
     assert graph["links"]
     for link in graph["links"]:
         assert all(isinstance(link[key], str) for key in ("source", "target", "type"))

@@ -363,6 +363,19 @@ class Excerpt:
     redactions: int  # replacements made inside this excerpt
 
 
+
+@dataclass(frozen=True)
+class ProjectExcerpt(Excerpt):
+    origin: str = "disk"
+    complete: bool = False
+    symbol_id: Optional[str] = None
+    chunk_id: Optional[str] = None
+    qualified_name: Optional[str] = None
+    kind: Optional[str] = None
+    signature: Optional[str] = None
+    generation: Optional[int] = None
+
+
 @dataclass(frozen=True)
 class RetrievalResult:
     excerpts: Tuple[Excerpt, ...] = ()
@@ -433,9 +446,10 @@ class _Loaded:
     redactions: int
     is_doc: bool
     size: int
+    line_hashes: Tuple[bytes, ...] = ()
 
 
-def _load(root_real: str, relative: str, absolute: str) -> Tuple[Optional[_Loaded], Optional[str]]:
+def _load(root_real: str, relative: str, absolute: str, *, verify_lines=False) -> Tuple[Optional[_Loaded], Optional[str]]:
     """Read one file if it is allowed. Returns (loaded, None) or (None, reason it was skipped)."""
     name = relative.rsplit("/", 1)[-1]
     lowered = name.lower()
@@ -503,6 +517,7 @@ def _load(root_real: str, relative: str, absolute: str) -> Tuple[Optional[_Loade
             redactions=count,
             is_doc=extension in _DOC_EXTENSIONS,
             size=len(data),
+            line_hashes=tuple(hashlib.sha256(line.encode()).digest() for line in lines) if verify_lines else (),
         ),
         None,
     )
@@ -526,6 +541,16 @@ def _clamp(value: object, ceiling: int) -> Optional[int]:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return None
     return min(value, ceiling)
+
+
+def safe_signature(signature):
+    # No literals, default expressions, multi-line declarations or detected secrets.
+    if not signature or len(signature) > 400 or any(c in signature for c in "\r\n'\"\x60"):
+        return None
+    if "=" in signature.replace(" => ...", "").replace(" = (", "("):
+        return None
+    redacted, count = redact_lines([signature])
+    return None if count else redacted[0]
 
 
 def retrieve(
@@ -560,23 +585,7 @@ def retrieve(
     if not weights or limit_excerpts == 0 or limit_chars == 0:
         return _empty()
 
-    # 1. read the allowed files (fixed order, bounded)
-    skipped: Counter = Counter()
-    loaded: List[_Loaded] = []
-    examined = 0
-    scanned_bytes = 0
-    truncated = False
-    for relative, absolute in _walk(root_real, skipped):
-        if examined >= MAX_FILES_SCANNED or scanned_bytes >= MAX_BYTES_SCANNED:
-            truncated = True
-            break
-        examined += 1
-        item, reason = _load(root_real, relative, absolute)
-        if item is None:
-            skipped[reason or "unreadable"] += 1
-            continue
-        loaded.append(item)
-        scanned_bytes += item.size
+    loaded, skipped, truncated = _scan(root_real)
 
     # 2. chunk and count terms
     chunks: List[_Chunk] = []
@@ -590,56 +599,7 @@ def retrieve(
             symbol_match = _SYMBOL.search(first)
             chunks.append(_Chunk(item.path, start, end, len(words), counts, symbol_match.group(1).lower() if symbol_match else None))
 
-    total = len(chunks)
-    if total == 0:
-        return _result((), 0, 0, len(loaded), skipped, truncated)
-
-    # 3. drop terms that appear almost everywhere, compute idf
-    document_frequency = {t: sum(1 for c in chunks if c.counts.get(t)) for t in query_set}
-    path_term_sets = {item.path: _path_terms(item.path) for item in loaded}
-    for t in list(query_set):
-        in_paths = any(t in terms for terms in path_term_sets.values())
-        if total >= UBIQUITOUS_MIN_CHUNKS and document_frequency[t] / total > UBIQUITOUS_FRACTION:
-            weights.pop(t)
-        elif document_frequency[t] == 0 and not in_paths:
-            weights.pop(t)
-    if not weights:
-        return _result((), 0, 0, len(loaded), skipped, truncated)
-    terms = sorted(weights)
-    idf = {t: math.log(1.0 + (total - document_frequency[t] + 0.5) / (document_frequency[t] + 0.5)) for t in terms}
-    average_length = max(1.0, sum(c.tokens for c in chunks) / total)
-
-    question_lower = question.lower()
-    overview = any(t in _OVERVIEW_TERMS for t in _tokens(question_lower))
-    mentioned = {item.path: _mentions_file(question_lower, item.path) for item in loaded}
-
-    # 4. score
-    scored: List[Tuple[float, _Chunk]] = []
-    for chunk in chunks:
-        score = 0.0
-        for t in terms:
-            tf = chunk.counts.get(t, 0)
-            if tf:
-                norm = tf + BM25_K1 * (1.0 - BM25_B + BM25_B * chunk.tokens / average_length)
-                score += weights[t] * idf[t] * tf * (BM25_K1 + 1.0) / norm
-        score += sum(PATH_BONUS * weights[t] for t in terms if t in path_term_sets[chunk.path])
-        if chunk.symbol and chunk.symbol in weights:
-            score += DEFINITION_BONUS * weights[chunk.symbol]
-        if mentioned[chunk.path]:
-            score += MENTION_BONUS
-        if score <= 0.0:
-            continue
-        if overview and owners[chunk.path].is_doc:
-            score += DOC_BONUS
-        scored.append((round(score, 6), chunk))
-    if not scored:
-        return _result((), 0, 0, len(loaded), skipped, truncated)
-
-    best = max(s for s, _ in scored)
-    ranked = sorted(
-        (item for item in scored if item[0] >= RELATIVE_CUTOFF * best),
-        key=lambda item: (-item[0], item[1].path, item[1].start),
-    )
+    ranked = _score(chunks, owners, question, weights)
 
     # 5. select
     chosen: List[Excerpt] = []
@@ -677,6 +637,87 @@ def retrieve(
         used += len(text)
 
     return _result(tuple(chosen), used, sum(e.redactions for e in chosen), len(loaded), skipped, truncated)
+
+
+def _scan(root_real, *, verify_lines=False):
+    # 1. read the allowed files (fixed order, bounded)
+    skipped: Counter = Counter()
+    loaded: List[_Loaded] = []
+    examined = 0
+    scanned_bytes = 0
+    truncated = False
+    for relative, absolute in _walk(root_real, skipped):
+        if examined >= MAX_FILES_SCANNED or scanned_bytes >= MAX_BYTES_SCANNED:
+            truncated = True
+            break
+        examined += 1
+        item, reason = _load(root_real, relative, absolute, verify_lines=verify_lines)
+        if item is None:
+            skipped[reason or "unreadable"] += 1
+            continue
+        loaded.append(item)
+        scanned_bytes += item.size
+
+    return loaded, skipped, truncated
+
+
+def _score(chunks, owners, question, weights):
+    """BM25 and existing anchors for disk windows or validated symbol ranges."""
+    weights = weights.copy()
+    loaded = owners.values()
+    query_set = frozenset(weights)
+    total = len(chunks)
+    if total == 0:
+        return []
+
+    # 3. drop terms that appear almost everywhere, compute idf
+    document_frequency = {t: sum(1 for c in chunks if c.counts.get(t)) for t in query_set}
+    path_term_sets = {item.path: _path_terms(item.path) for item in loaded}
+    for t in list(query_set):
+        in_paths = any(t in terms for terms in path_term_sets.values())
+        if total >= UBIQUITOUS_MIN_CHUNKS and document_frequency[t] / total > UBIQUITOUS_FRACTION:
+            weights.pop(t)
+        elif document_frequency[t] == 0 and not in_paths:
+            weights.pop(t)
+    if not weights:
+        return []
+    terms = sorted(weights)
+    idf = {t: math.log(1.0 + (total - document_frequency[t] + 0.5) / (document_frequency[t] + 0.5)) for t in terms}
+    average_length = max(1.0, sum(c.tokens for c in chunks) / total)
+
+    question_lower = question.lower()
+    overview = any(t in _OVERVIEW_TERMS for t in _tokens(question_lower))
+    mentioned = {item.path: _mentions_file(question_lower, item.path) for item in loaded}
+
+    # 4. score
+    scored: List[Tuple[float, _Chunk]] = []
+    for chunk in chunks:
+        score = 0.0
+        for t in terms:
+            tf = chunk.counts.get(t, 0)
+            if tf:
+                norm = tf + BM25_K1 * (1.0 - BM25_B + BM25_B * chunk.tokens / average_length)
+                score += weights[t] * idf[t] * tf * (BM25_K1 + 1.0) / norm
+        score += sum(PATH_BONUS * weights[t] for t in terms if t in path_term_sets[chunk.path])
+        if chunk.symbol and chunk.symbol in weights:
+            score += DEFINITION_BONUS * weights[chunk.symbol]
+        if mentioned[chunk.path]:
+            score += MENTION_BONUS
+        if score <= 0.0:
+            continue
+        if overview and owners[chunk.path].is_doc:
+            score += DOC_BONUS
+        scored.append((round(score, 6), chunk))
+    if not scored:
+        return []
+
+    best = max(s for s, _ in scored)
+    ranked = sorted(
+        (item for item in scored if item[0] >= RELATIVE_CUTOFF * best),
+        key=lambda item: (-item[0], item[1].path, item[1].start),
+    )
+
+    return ranked
 
 
 def _fit(
