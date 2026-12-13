@@ -1,29 +1,15 @@
 # STACKPILOT
 
 > **AI-Powered Software Development Assistant**
-> A unified platform combining AST codebase understanding, RAG retrieval, agentic planning, controlled tool execution, and sandboxed testing with human-in-the-loop approval.
+> StackPilot indexes code locally, maps dependencies and computes potential impact. Optional model-assisted chat and guided edits use verified project context.
 
----
+## Phase 2 release candidate
 
-## 🌟 Overview
+Start with the [handover and migration runbook](docs/PHASE_2_HANDOVER.md) and [test evidence](docs/PHASE_2_TEST_REPORT.md). Existing SQLite databases require a verified backup and an explicit upgrade to revision `0005` before startup. The developer database is awaiting separate approval. Never overwrite an existing environment file during setup.
 
-Existing AI coding assistants focus mostly on chat-based autocomplete or isolated code generation. Developers must still manually navigate large codebases, discover dependencies, construct mental context, edit multiple related files, execute tests, debug runtime failures, and manage Git operations.
+Open a real project, select **Dependency Graph → Reindex project**, then select a symbol in **Impact Analysis**. Static analysis works offline. Model requests and project execution are disabled by default. Generated changes require explicit approval. The sample workspace is illustrative.
 
-**STACKPILOT** unifies the entire engineering lifecycle into an autonomous, tool-calling agentic workflow:
-
-```
-USER REQUEST 
-  → Task Analyzer 
-  → Task Planner 
-  → Codebase RAG 
-  → AI Agent 
-  → {Read / Modify / Test Code} 
-  → Result Check 
-  → {Pass → Review | Fail → Debug Loop} 
-  → User Approval 
-  → Git
-```
-
+See the [graph and ranking contract](docs/PHASE_2_RETRIEVAL_CONTRACT.md) and [impact contract](docs/PHASE_2_IMPACT_CONTRACT.md).
 ---
 
 ## 🛠️ Architecture & Tech Stack
@@ -33,11 +19,11 @@ USER REQUEST
 | **Frontend** | Next.js 14+ / React, TypeScript, Tailwind CSS |
 | **Code Editor** | Monaco Editor |
 | **Backend API** | Python 3.13 + FastAPI, Pydantic, SQLAlchemy Async |
-| **Database** | PostgreSQL 16 + `pgvector` (with SQLite fallback for lightweight dev) |
-| **AI Layer** | Provider-agnostic LLM interface (OpenAI, Anthropic, Gemini, Mock) |
-| **Code Parser** | Tree-sitter / AST semantic chunking |
-| **Execution Sandbox** | Docker containerized runner (`npm test`, `pytest`, `npm run build`) |
-| **Version Control** | Git service with approval gates |
+| **Database** | SQLite and Alembic 0005 verified locally |
+| **AI Layer** | OpenAI, Groq or Gemini with explicit consent. Mock mode is offline |
+| **Code Parser** | Tree-sitter for Python, TypeScript, JavaScript and Go |
+| **Retrieval** | Function-level lexical scoring and disk fallback |
+| **Future work** | Semantic ranking, agent tools, sandboxing and Git automation |
 
 ---
 
@@ -48,10 +34,10 @@ stackpilot/
 ├── backend/
 │   ├── app/
 │   │   ├── api/             # FastAPI REST & WebSocket routers
-│   │   ├── agents/          # Agent orchestrator & implementation planners
-│   │   ├── rag/             # Vector retrieval & context compression
-│   │   ├── code_parser/     # AST language parsers & semantic chunker
-│   │   ├── tools/           # Controlled tool registry
+│   │   ├── agents/          # Reserved for future orchestration
+│   │   ├── rag/             # Reserved for semantic retrieval
+│   │   ├── code_parser/     # Tree-sitter visitors and logical identities
+│   │   ├── tools/           # Future tool integration
 │   │   ├── database/        # Async DB connection & session managers
 │   │   ├── models/          # SQLAlchemy relational models
 │   │   ├── services/        # Business logic & services
@@ -87,7 +73,7 @@ stackpilot/
 
 ### 1. Clone & Configure
 ```bash
-cp .env.example .env
+[ -f .env ] || cp .env.example .env
 ```
 
 ### 2. Run Backend

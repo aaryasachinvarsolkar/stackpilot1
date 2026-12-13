@@ -48,6 +48,7 @@ class GraphMeta(BaseModel):
     freshness: str
     generation: int
     inventory_only: bool
+    inventory_truncated: bool = False
     total_nodes: int
     total_links: int
     returned_nodes: int

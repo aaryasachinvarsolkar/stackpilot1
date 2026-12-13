@@ -99,8 +99,9 @@ describe("unfinished features say so", () => {
     expect(PANEL).not.toMatch(/Architecture & Maintainability|Clean modular structure/);
   });
 
-  it("the copilot says project files are not indexed", () => {
-    expect(PANEL).toContain("not indexed yet");
+  it("the copilot describes both retrieval modes without assuming freshness", () => {
+    expect(PANEL).not.toContain("not indexed yet");
+    expect(PANEL).toContain("current index or local files");
   });
 
   it("the sample project's replies are labelled as scripted", () => {
@@ -113,7 +114,10 @@ describe("unfinished features say so", () => {
     expect(PANEL).not.toMatch(/fallback-\$\{/);
   });
 
-  it("the dependency graph for real projects is labelled as a heuristic", () => {
-    expect(GRAPH).toContain("HEURISTIC");
+  it("the real graph distinguishes inventory from bounded static dependencies", () => {
+    expect(GRAPH).not.toContain("import-line scan");
+    expect(GRAPH).toContain('inventory_only ? "Inventory only" : "Static dependencies"');
+    expect(GRAPH).toContain("unresolved_count");
+    expect(GRAPH).toContain("partial view");
   });
 });

@@ -181,9 +181,18 @@ export interface GraphLink {
 }
 
 export interface ProjectGraphData {
+  meta?: { freshness: string; generation: number; inventory_only: boolean; truncated: boolean; unresolved_count: number };
   nodes: GraphNode[];
   links: GraphLink[];
   summary: string;
+}
+
+export async function reindexGraph(id: string) {
+  const job = await call<{ freshness: string }>(
+    `${API_BASE_URL}/api/projects/${encodeURIComponent(id)}/index`, { method: "POST" }
+  );
+  if (!job.ok) return { ok: false, status: job.status, message: job.message } as ApiResult<ProjectGraphData>;
+  return getProjectGraph(id);
 }
 
 export const getProjectGraph = (nameOrId: string) =>

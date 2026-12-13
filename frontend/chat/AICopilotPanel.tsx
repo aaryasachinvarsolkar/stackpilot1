@@ -348,7 +348,7 @@ export function AICopilotPanel({ projectId, onOpenFile, onOpenDiffView, isOpen, 
           {isSample && <span className="text-[9px] text-slate-400 font-mono">SCRIPTED SAMPLE REMOVED</span>}
         </div>
         <div className="text-[10px] text-slate-500 flex items-center justify-between">
-          <span>Project files are not indexed yet</span>
+          <span>{isSample ? "Sample workspace" : "Project context uses the current index or local files"}</span>
           {chatStatus && !chatStatus.can_send && chatStatus.reason && (
             <span className="text-amber-400/80 truncate max-w-[150px]" title={chatStatus.reason}>
               {chatStatus.reason}

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fetchFile, fetchTree, saveFileContent } from "@/lib/api";
+import { fetchFile, fetchTree, reindexGraph, saveFileContent } from "@/lib/api";
 
 type FetchCall = { url: string; init?: RequestInit };
 let calls: FetchCall[];
@@ -23,6 +23,23 @@ afterEach(() => {
 
 const HASH = "a".repeat(64);
 const NEW_HASH = "b".repeat(64);
+
+it("reindexes explicitly and reloads the live graph including incomplete status", async () => {
+  const graph = { nodes: [], links: [], meta: { freshness: "incomplete", inventory_only: true } };
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ freshness: "incomplete" }))
+    .mockResolvedValueOnce(Response.json(graph));
+  vi.stubGlobal("fetch", fetch);
+  expect((await reindexGraph("a b")).data).toEqual(graph);
+  expect(fetch.mock.calls[0][0]).toMatch(/projects\/a%20b\/index$/);
+  expect(fetch.mock.calls[0][1].method).toBe("POST");
+  expect(fetch.mock.calls[1][0]).toMatch(/projects\/a%20b\/graph$/);
+});
+
+it("reports a busy index without presenting cached relationships", async () => {
+  respondWith(409, { detail: "busy" });
+  expect(await reindexGraph("p")).toMatchObject({ ok: false, status: 409, message: "busy" });
+  expect(calls).toHaveLength(1);
+});
 
 describe("saveFileContent", () => {
   it("PUTs the path, content and base_sha256 as JSON to the project's file endpoint", async () => {

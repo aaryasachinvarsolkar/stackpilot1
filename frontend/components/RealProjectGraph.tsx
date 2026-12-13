@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState, useMemo } from "react";
 import { GitFork, Loader2, Sparkles, Box, FileCode, Layers, ArrowRight, ExternalLink } from "lucide-react";
-import { getProjectGraph, ProjectGraphData, GraphNode, GraphLink } from "@/lib/api";
+import { getProjectGraph, reindexGraph, ProjectGraphData, GraphNode } from "@/lib/api";
 
 interface RealProjectGraphProps {
   projectId: string;
@@ -30,20 +30,33 @@ export function RealProjectGraph({ projectId, onSelectFile }: RealProjectGraphPr
   const [loading, setLoading] = useState(true);
   const [selectedNode, setSelectedNode] = useState<string | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
+  const [error, setError] = useState("");
+  const request = React.useRef(0);
+  const refresh = React.useCallback(async (rebuild: boolean) => {
+    const current = ++request.current;
     setLoading(true);
-    getProjectGraph(projectId).then((res) => {
-      if (cancelled) return;
-      setLoading(false);
-      if (res.ok && res.data) {
-        setData(res.data);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
+    setSelectedNode(null);
+    setError("");
+    setData(null);
+    try {
+      const result = await (rebuild ? reindexGraph(projectId) : getProjectGraph(projectId));
+      if (current !== request.current) return;
+      if (result.ok && result.data) setData(result.data);
+      else setError(result.message || "Graph unavailable");
+    } catch {
+      if (current === request.current) setError("Graph unavailable");
+    } finally {
+      if (current === request.current) setLoading(false);
+    }
   }, [projectId]);
+
+  useEffect(() => {
+    void refresh(false);
+    return () => { request.current++; };
+  }, [refresh]);
+
+  const rebuild = <button className="shrink-0 rounded bg-indigo-600 px-3 py-1 text-xs text-white"
+    onClick={() => void refresh(true)}>Reindex project</button>;
 
   const { layoutNodes, layoutWidth, layoutHeight } = useMemo(() => {
     if (!data || !data.nodes || data.nodes.length === 0) {
@@ -96,7 +109,7 @@ export function RealProjectGraph({ projectId, onSelectFile }: RealProjectGraphPr
     return (
       <div className="h-full flex flex-col items-center justify-center p-8 text-slate-400 space-y-3">
         <Loader2 className="h-7 w-7 text-indigo-400 animate-spin" />
-        <p className="text-xs">Scanning {projectId} for import statements...</p>
+        <p className="text-xs">Checking dependencies for {projectId}…</p>
       </div>
     );
   }
@@ -105,7 +118,8 @@ export function RealProjectGraph({ projectId, onSelectFile }: RealProjectGraphPr
     return (
       <div className="h-full flex flex-col items-center justify-center p-8 text-slate-400 space-y-2">
         <Box className="h-8 w-8 text-slate-600" />
-        <h3 className="text-white font-semibold text-sm">No code modules found to graph</h3>
+        <h3 className="text-white font-semibold text-sm">{error || "No code modules found to graph"}</h3>
+        {rebuild}
         <p className="text-xs max-w-sm text-center">Add Python, TypeScript, or Go files to generate an architecture map.</p>
       </div>
     );
@@ -123,9 +137,12 @@ export function RealProjectGraph({ projectId, onSelectFile }: RealProjectGraphPr
         <div className="flex items-center gap-2">
           <GitFork className="h-4 w-4 text-indigo-400" />
           <span className="font-bold text-white uppercase tracking-wider text-[11px]">Architecture & Dependency Graph</span>
-          <span className="px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-200 border border-amber-400/30 text-[10px] font-semibold" data-testid="graph-heuristic-chip" title="Edges come from a text match on import lines in the first 80 lines of each file, not from a parser. Some edges may be wrong or missing, and at most 60 files and 80 edges are shown.">
-            HEURISTIC · import-line scan, not a parser
+          <span className="text-xs text-amber-200" title={data.summary}>
+            {data.meta?.inventory_only ? "Inventory only" : "Static dependencies"} · {data.meta?.freshness ?? "unknown"}
+            {data.meta && !data.meta.inventory_only && ` · generation ${data.meta.generation} · ${data.meta.unresolved_count} unresolved`}
+            {data.meta?.truncated && " · partial view"}
           </span>
+          {rebuild}
           <span className="px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700 text-[10px] font-mono">
             {layoutNodes.length} files shown
           </span>
@@ -269,7 +286,7 @@ export function RealProjectGraph({ projectId, onSelectFile }: RealProjectGraphPr
             <div className="space-y-1">
               <span className="text-slate-400 text-[10px] uppercase font-semibold">Connections</span>
               <p className="text-slate-300 text-xs">
-                {connectedLinks.length} linked import{connectedLinks.length === 1 ? "" : "s"} across modules.
+                {connectedLinks.length} visible dependencies across files.
               </p>
             </div>
 

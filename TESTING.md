@@ -1,6 +1,6 @@
 # STACKPILOT — Testing Strategy
 
-STACKPILOT maintains a rigorous multi-tier testing strategy ensuring reliability, deterministic agent execution, and robust vector retrieval.
+The strategy below includes future work. The [M9 test report](docs/PHASE_2_TEST_REPORT.md) records the current safe commands, actual results and explicit exclusions.
 
 ---
 
@@ -31,10 +31,7 @@ Simulate full autonomous developer workflows:
 
 ## 2. Test Execution Commands
 
-> **Status (Phase 1):** the sections above describe the target strategy. What exists today is the
-> backend API suite described below. There are no frontend tests yet (`npm test` is not defined);
-> only `npx tsc --noEmit` type-checking is available. Sandbox, RAG, AST and agent tests do not
-> exist because those features are not implemented.
+> Phase 2 has backend and frontend coverage. From frontend run `npm test`, `npm run typecheck -- --incremental false` and `npm run build`. The backend suite includes tests that opt into running projects. Follow the M9 report for the restricted run.
 
 ### Backend Tests
 Use Python 3.13 and install the pinned dependencies into a virtual environment:
@@ -42,7 +39,7 @@ Use Python 3.13 and install the pinned dependencies into a virtual environment:
 cd backend
 py -3.13 -m venv .venv            # or reuse your existing 3.13 environment
 .venv\Scripts\python -m pip install -r requirements-dev.lock
-.venv\Scripts\python -m pytest -v
+.venv\Scripts\python -B -m pytest -p no:cacheprovider -q tests/test_phase2_lifecycle.py
 ```
 `requirements.txt` / `requirements-dev.txt` list the direct, pinned dependencies (edit these).
 `requirements.lock` / `requirements-dev.lock` pin the complete tree including transitive

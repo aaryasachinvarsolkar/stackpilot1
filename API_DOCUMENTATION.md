@@ -43,8 +43,7 @@ Detailed system and dependency readiness check.
 ---
 
 > **Implementation status (Phase 2).** Sections 2-4 describe the endpoints that **exist today**.
-> Sections 5-7 (agent, sandbox, git) and the upload/index endpoints are **planned and not
-> implemented**. There is **no authentication yet** (planned for Phase 4): every endpoint is open.
+> Sections 5–7 describe proposed agent, sandbox and Git interfaces. The current API has no authentication. Keep it on loopback.
 > Anywhere `{project_id}` appears, the project's UUID or its name is accepted. Unknown projects
 > always return `404`; the API never substitutes demo data.
 
@@ -58,8 +57,23 @@ List registered projects (newest first). Read-only. Each item contains `id`, `na
   `node_modules` and symlinks are excluded);
 - `workspace_exists`: `false` if the project's folder is missing from disk.
 
-> `is_indexed`, `languages` and `last_indexed` are the stored values. Indexing is not implemented,
-> so treat `is_indexed` as unreliable for rows created before Phase 2 (see PROGRESS/Phase 3).
+> Stored project fields can lag external edits. Check live index status before using dependency data.
+
+### Project code intelligence
+
+All paths below use the prefix `/api/projects/{project_id}`. The running service exposes the authoritative schemas at `/openapi.json`.
+
+| Method and path | Current behavior |
+| --- | --- |
+| POST /index | Wait for indexing. Check freshness and status even on HTTP 200. Concurrent jobs return 409 |
+| GET /index/status | Live manifest validation, generation, versions and diagnostics |
+| GET /graph | File inventory and verified file links when fresh. Use level=symbol for logical symbols and symbol_id plus depth for neighborhoods |
+| GET /impact | Required symbol_id, optional repeated kind, max_depth, max_nodes and index_generation |
+| POST /changes/analyze and /changes/propose | Optional target_symbol_id and index_generation. Model assessment and static_impact are separate |
+| POST /changes/apply | proposal_id and explicitly approved paths |
+| POST /changes/revert | proposal_id for a previously applied proposal in this process |
+
+See [graph and project retrieval](docs/PHASE_2_RETRIEVAL_CONTRACT.md) and [impact and targeted changes](docs/PHASE_2_IMPACT_CONTRACT.md). Retrieval is an internal service used by chat and guided changes. Symbol and impact requests require a fresh index. File mode retains inventory on stale data.
 
 ### `POST /api/projects`
 Create a project and scaffold its starter files. `201` on success.
@@ -277,11 +291,7 @@ reported as verified.** (Citations stored in new messages are not re-checked whe
 result at the time of the answer.)
 
 ### Database migration required
-Messages gained two nullable columns (`status` VARCHAR(24), `grounding` JSON) in migration `0003`. The backend refuses to start
-on a database that is not at the current revision and never migrates one by itself. An existing database must be migrated on
-purpose, after a backup: `alembic upgrade head`. The migration only adds the two columns (existing rows get NULL, which is what
-makes them "legacy"); `alembic downgrade 0002` removes exactly those two columns and nothing else. A fresh database is created
-at the current revision automatically.
+Migration 0003 added nullable status and grounding columns. The current head is 0005. See the [backup, upgrade and recovery runbook](docs/PHASE_2_HANDOVER.md). Existing databases require an explicit migration.
 
 ### `GET /api/info`
 Lists only the capabilities that exist today and `ai_available` (currently `false`).

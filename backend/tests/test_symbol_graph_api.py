@@ -98,6 +98,33 @@ async def test_limits(async_client, indexed, level):
         await graph(async_client, indexed, 422, level=level, **invalid)
 
 
+async def test_bounded_inventory(tmp_path, async_client, monkeypatch):
+    from app.services import graph as service
+    p = await workspace(tmp_path / "inventory", SOURCES)
+    monkeypatch.setattr(service, "MAX_INDEX_FILES", 2)
+    result = await graph(async_client, p)
+    assert result["meta"]["inventory_truncated"] and result["meta"]["truncated"]
+    assert len(result["nodes"]) == 2 and result["links"] == []
+
+
+@pytest.mark.parametrize("level", ["file", "symbol"])
+async def test_external_edit_during_projection(indexed, async_client, monkeypatch, level):
+    from app.services import graph as service
+    project_links = service.relationships
+
+    async def edit(*args):
+        result = await project_links(*args)
+        Path(indexed["root_path"], "a.py").write_bytes(b"def entry(): pass")
+        return result
+
+    monkeypatch.setattr(service, "relationships", edit)
+    if level == "symbol":
+        assert (await graph(async_client, indexed, 409, level=level))["detail"]["freshness"] == "dirty"
+    else:
+        response = await graph(async_client, indexed)
+        assert response["meta"]["inventory_only"] and not response["links"]
+
+
 async def test_default_caps(tmp_path, async_client):
     sources = {f"m{i:02}.py": f"import m{(i+1)%65:02}\nimport m{(i+2)%65:02}" for i in range(65)}
     p = await workspace(tmp_path / "many", sources)

@@ -1,15 +1,10 @@
 # STACKPILOT — Database Schema
 
-STACKPILOT leverages a relational database (PostgreSQL in production, SQLite for local zero-dependency development) equipped with vector extension (`pgvector`) for storing dense semantic embeddings of code chunks.
+## Current schema at Alembic 0005
 
----
+The verified local backend uses SQLite. Sections 1–2 are future design sketches. PostgreSQL and pgvector have not been verified.
 
-## 0. What is actually implemented (Phase 3a)
-
-Sections 1-2 below are the **target design**. The database that exists today has four tables:
-`projects`, `project_files`, `conversations`, `messages`. There is no `users` table, no
-`code_chunks`/`embeddings`/`tasks`/`agent_runs`/`tool_calls`/`test_runs`/`git_commits`, and the
-columns differ from the design (for example `projects.languages` is JSON, not `language_summary`).
+The ten application tables are projects, project_files, conversations, messages, code_chunks, embeddings, project_index_state, file_evidence, symbol_nodes and symbol_edges. Alembic tracks its version separately. Embeddings currently store JSON vectors. No vector index or semantic model runs in this phase. See [Phase 2 handover](docs/PHASE_2_HANDOVER.md) for identity, ownership, privacy, backup and migration procedures.
 
 Differences from the design that are intentional for now:
 - `projects` additionally has `origin` (`unclassified`, `user`, `import`, `upload`, `git`, `seed`),
@@ -26,14 +21,16 @@ Schema changes are made only through Alembic (`backend/alembic/`). `create_all` 
 | Revision | Content |
 |---|---|
 | `0001` | Baseline: exactly the schema the application created before migrations existed |
-| `0002` | Adds `origin`, `archived_at`, `last_scanned_at`, `file_hash` and the integrity indexes. Additive only: no existing value changes; existing projects become `origin='unclassified'` |
+| `0002` | Project origin, archive and scan metadata, file hashes and integrity indexes |
+| `0003` | Message status and citation grounding |
+| `0004` | Source chunks and chunk-owned embeddings |
+| `0005` | Index state, structured file evidence, logical symbol nodes and directed edges with project-scoped composite keys |
 
 Run from `backend/` (the URL comes from `DATABASE_URL`):
 ```bash
 alembic current                 # show the database's revision
 alembic upgrade head            # apply pending migrations
-alembic downgrade 0001          # undo 0002 (original columns and data are untouched)
-alembic stamp 0001              # ONLY for a database created before Alembic: marks it as the baseline
+# Restore the verified backup for recovery. Downgrades can discard newer data.
 ```
 **Startup behaviour:** the app never migrates an existing database by itself. On a completely empty
 database it creates the schema; if the database already has tables but is unstamped or behind
