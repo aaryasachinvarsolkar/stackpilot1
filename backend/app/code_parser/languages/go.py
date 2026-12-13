@@ -1,147 +1,124 @@
-import re
 from typing import List, Optional, Tuple
+
 from tree_sitter import Node
+
+from app.code_parser.evidence import Evidence, position, qualify
+from app.code_parser.identity import MODULE_NAME
 from app.code_parser.models import CodeSymbol, ImportReference, SymbolKind
-
-
-def _get_node_text(node: Optional[Node], source_bytes: bytes) -> str:
-    if not node:
-        return ""
-    return source_bytes[node.start_byte:node.end_byte].decode("utf-8", errors="replace")
-
-
-def _clean_string(s: str) -> str:
-    s = s.strip()
-    if (s.startswith('"') and s.endswith('"')) or (s.startswith('`') and s.endswith('`')):
-        return s[1:-1]
-    return s
-
-
-def _extract_go_receiver_type(receiver_node: Optional[Node], source_bytes: bytes) -> Optional[str]:
-    if not receiver_node:
-        return None
-    raw = _get_node_text(receiver_node, source_bytes)
-    # Extracts type from (c *Config) or (Config) or (c Config)
-    # Match alphanumeric word at end of receiver before ')'
-    m = re.search(r"(\w+)\s*\)$", raw)
-    if m:
-        return m.group(1)
-    return None
 
 
 def extract_go_symbols_and_imports(
     root_node: Node,
     source_bytes: bytes,
+    evidence: Optional[Evidence] = None,
 ) -> Tuple[List[CodeSymbol], List[ImportReference]]:
     symbols: List[CodeSymbol] = []
     imports: List[ImportReference] = []
+    ev = evidence or Evidence(source_bytes)
+    text = ev.text
 
-    def visit(node: Node, parent_name: Optional[str] = None):
-        if node.type == "import_declaration":
-            start_line = node.start_point[0] + 1
-            # Could be import "fmt" or import ( ... )
-            for child in node.children:
-                if child.type == "import_spec":
-                    path_node = child.child_by_field_name("path")
-                    alias_node = child.child_by_field_name("name")
-                    mod = _clean_string(_get_node_text(path_node, source_bytes)) if path_node else ""
-                    alias = _get_node_text(alias_node, source_bytes) if alias_node else None
-                    imports.append(ImportReference(
-                        module=mod,
-                        alias=alias,
-                        line_number=child.start_point[0] + 1,
-                    ))
-                elif child.type == "import_spec_list":
-                    for sub in child.children:
-                        if sub.type == "import_spec":
-                            path_node = sub.child_by_field_name("path")
-                            alias_node = sub.child_by_field_name("name")
-                            mod = _clean_string(_get_node_text(path_node, source_bytes)) if path_node else ""
-                            alias = _get_node_text(alias_node, source_bytes) if alias_node else None
-                            imports.append(ImportReference(
-                                module=mod,
-                                alias=alias,
-                                line_number=sub.start_point[0] + 1,
-                            ))
+    def bind_names(decl, scope, kind):
+        for ident in decl.children_by_field_name("name"):
+            if text(ident) != "_":
+                ev.bind(scope, ident, kind)
 
-        elif node.type == "type_declaration":
-            for child in node.children:
-                if child.type == "type_spec":
-                    name_node = child.child_by_field_name("name")
-                    type_node = child.child_by_field_name("type")
-                    name = _get_node_text(name_node, source_bytes) if name_node else "<anonymous>"
-                    start_line = child.start_point[0] + 1
-                    end_line = child.end_point[0] + 1
+    def receiver_info(receiver):
+        if not receiver:
+            return None, None, False
+        for param in receiver.named_children:
+            typ = param.child_by_field_name("type")
+            if not typ:
+                continue
+            pointer = typ.type == "pointer_type"
+            if pointer:
+                typ = next((n for n in typ.named_children if n.type != "comment"), None)
+            if typ and typ.type == "generic_type":
+                typ = typ.child_by_field_name("type")
+            if typ and typ.type == "type_identifier":
+                return param.child_by_field_name("name"), text(typ), pointer
+        return None, None, False
 
-                    kind = SymbolKind.TYPE_DEF
-                    if type_node and type_node.type == "struct_type":
-                        kind = SymbolKind.STRUCT
-                    elif type_node and type_node.type == "interface_type":
-                        kind = SymbolKind.INTERFACE
-
-                    symbols.append(CodeSymbol(
-                        name=name,
-                        kind=kind,
-                        start_line=start_line,
-                        end_line=end_line,
-                        parent_symbol=parent_name,
-                        signature=f"type {name} {kind.value}",
-                    ))
-
-        elif node.type == "function_declaration":
-            name_node = node.child_by_field_name("name")
-            fn_name = _get_node_text(name_node, source_bytes) if name_node else "<anonymous>"
-            params_node = node.child_by_field_name("parameters")
-            result_node = node.child_by_field_name("result")
-            start_line = node.start_point[0] + 1
-            end_line = node.end_point[0] + 1
-
-            sig_parts = [f"func {fn_name}"]
-            if params_node:
-                sig_parts.append(_get_node_text(params_node, source_bytes))
-            if result_node:
-                sig_parts.append(f" {_get_node_text(result_node, source_bytes)}")
-
-            symbols.append(CodeSymbol(
-                name=fn_name,
-                kind=SymbolKind.FUNCTION,
-                start_line=start_line,
-                end_line=end_line,
-                parent_symbol=parent_name,
-                signature="".join(sig_parts),
+    def visit(node, scope=MODULE_NAME):
+        kind = node.type
+        if kind == "func_literal":
+            return
+        if kind == "package_clause":
+            ev.module_name = next((text(c) for c in node.named_children if c.type == "package_identifier"), None)
+            return
+        if kind == "import_spec":
+            path = node.child_by_field_name("path")
+            alias_node = node.child_by_field_name("name")
+            module = text(path).strip('"`')
+            alias = text(alias_node) or None
+            local = alias or module.rsplit("/", 1)[-1]
+            specs = []
+            if path and local not in (".", "_"):
+                specs.append(ev.imported(scope, alias_node or path, module, local))
+            imports.append(ImportReference(
+                module, alias=alias, line_number=position(node)[0], scope_key=scope,
+                is_wildcard=alias == ".", bindings=specs,
             ))
-
-        elif node.type == "method_declaration":
-            receiver_node = node.child_by_field_name("receiver")
-            receiver_type = _extract_go_receiver_type(receiver_node, source_bytes)
-            name_node = node.child_by_field_name("name")
-            m_name = _get_node_text(name_node, source_bytes) if name_node else "<anonymous>"
-            params_node = node.child_by_field_name("parameters")
-            result_node = node.child_by_field_name("result")
-            start_line = node.start_point[0] + 1
-            end_line = node.end_point[0] + 1
-
-            sig_parts = ["func "]
-            if receiver_node:
-                sig_parts.append(f"{_get_node_text(receiver_node, source_bytes)} ")
-            sig_parts.append(m_name)
-            if params_node:
-                sig_parts.append(_get_node_text(params_node, source_bytes))
-            if result_node:
-                sig_parts.append(f" {_get_node_text(result_node, source_bytes)}")
-
+            return
+        if kind == "type_spec":
+            ident = node.child_by_field_name("name")
+            typ = node.child_by_field_name("type")
+            name = text(ident) or "<anonymous>"
+            symbol_kind = {"struct_type": SymbolKind.STRUCT, "interface_type": SymbolKind.INTERFACE}.get(
+                typ.type if typ else "", SymbolKind.TYPE_DEF
+            )
+            ev.bind(scope, ident, symbol_kind.value)
             symbols.append(CodeSymbol(
-                name=m_name,
-                kind=SymbolKind.METHOD,
-                start_line=start_line,
-                end_line=end_line,
-                parent_symbol=receiver_type or parent_name,
-                signature="".join(sig_parts),
+                name, symbol_kind, position(node)[0], node.end_point[0] + 1,
+                signature=f"type {name} {symbol_kind.value}", qualified_name=qualify(scope, name),
+                declaration_column=position(ident or node)[1], scope_key=scope,
+                exported=scope == MODULE_NAME and name[0].isupper(),
             ))
-
-        # Fall through to children
-        for child in node.children:
-            visit(child, parent_name=parent_name)
+            return
+        if kind in ("function_declaration", "method_declaration"):
+            ident = node.child_by_field_name("name")
+            name = text(ident) or "<anonymous>"
+            receiver = node.child_by_field_name("receiver")
+            variable, receiver_type, pointer = receiver_info(receiver)
+            method = kind == "method_declaration"
+            if method and not receiver_type:
+                return
+            owner = receiver_type or scope
+            qualified = qualify(owner, name)
+            params = node.child_by_field_name("parameters")
+            result = node.child_by_field_name("result")
+            signature = "func " + (text(receiver) + " " if receiver else "") + name + text(params)
+            if result:
+                signature += " " + text(result)
+            symbol_kind = SymbolKind.METHOD if method else SymbolKind.FUNCTION
+            ev.bind(owner, ident, symbol_kind.value)
+            if variable and text(variable) != "_":
+                ev.bind(qualified, variable, "receiver")
+            for group in (params, result):
+                if group and group.type == "parameter_list":
+                    for param in group.named_children:
+                        bind_names(param, qualified, "parameter" if group == params else "result")
+            symbols.append(CodeSymbol(
+                name, symbol_kind, position(node)[0], node.end_point[0] + 1,
+                parent_symbol=receiver_type, signature=signature, qualified_name=qualified,
+                declaration_column=position(ident or node)[1], scope_key=owner,
+                receiver_name=text(variable) or None, receiver_type=receiver_type,
+                receiver_pointer=pointer, exported=name[0].isupper(),
+            ))
+            body = node.child_by_field_name("body")
+            if body:
+                visit(body, qualified)
+            return
+        if kind == "call_expression":
+            ev.call(node, scope, scope)
+        elif kind in ("var_spec", "const_spec"):
+            bind_names(node, scope, "local")
+        elif kind in ("short_var_declaration", "range_clause") and any(c.type == ":=" for c in node.children):
+            left = node.child_by_field_name("left")
+            for ident in left.named_children if left else ():
+                if ident.type == "identifier" and text(ident) != "_":
+                    ev.bind(scope, ident, "local")
+        for child in node.named_children:
+            visit(child, scope)
 
     visit(root_node)
     return symbols, imports

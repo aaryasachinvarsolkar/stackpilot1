@@ -1,6 +1,8 @@
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import List, Optional
+from typing import List, Literal, Optional
+
+from .identity import MODULE_NAME
 
 
 class SymbolKind(str, Enum):
@@ -21,6 +23,55 @@ class CodeSymbol:
     parent_symbol: Optional[str] = None
     signature: Optional[str] = None
     docstring: Optional[str] = None
+    qualified_name: str = ""
+    declaration_column: int = 1
+    scope_key: str = MODULE_NAME  # enclosing declaration scope
+    exported: bool = False
+    default_export: bool = False
+    receiver_name: Optional[str] = None
+    receiver_type: Optional[str] = None
+    receiver_pointer: bool = False
+    export_names: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ImportBinding:
+    imported_name: str
+    bound_name: str
+    type_only: bool = False
+    line_number: int = 1
+    column: int = 1
+
+
+@dataclass(frozen=True)
+class CallReference:
+    """Syntactic call site. Positions start at one and columns count UTF-8 bytes."""
+
+    caller: str
+    callee_name: str
+    receiver: Optional[str]
+    qualified_scope: str
+    line_number: int
+    column: int
+    form: Literal["direct", "member", "dynamic"] = "direct"
+
+
+@dataclass(frozen=True)
+class BaseReference:
+    owner: str
+    base_name: str
+    receiver: Optional[str]
+    line_number: int
+    column: int
+
+
+@dataclass(frozen=True)
+class ScopeBinding:
+    scope_key: str
+    name: str
+    kind: str
+    line_number: int
+    column: int
 
 
 @dataclass(frozen=True)
@@ -30,6 +81,10 @@ class ImportReference:
     is_wildcard: bool = False
     alias: Optional[str] = None
     line_number: int = 1  # 1-based
+    scope_key: str = MODULE_NAME
+    relative_level: int = 0
+    type_only: bool = False
+    bindings: List[ImportBinding] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -39,3 +94,7 @@ class ParsedFile:
     imports: List[ImportReference] = field(default_factory=list)
     syntax_valid: bool = True
     error: Optional[str] = None
+    calls: List[CallReference] = field(default_factory=list)
+    bases: List[BaseReference] = field(default_factory=list)
+    bindings: List[ScopeBinding] = field(default_factory=list)
+    module_name: Optional[str] = None

@@ -8,6 +8,7 @@ import tree_sitter_javascript
 import tree_sitter_go
 
 from app.code_parser.models import ParsedFile
+from app.code_parser.evidence import Evidence
 from app.code_parser.languages.python import extract_python_symbols_and_imports
 from app.code_parser.languages.typescript import extract_typescript_symbols_and_imports
 from app.code_parser.languages.go import extract_go_symbols_and_imports
@@ -128,14 +129,15 @@ def parse_source(
 
     root = tree.root_node
     syntax_valid = not root.has_error
+    evidence = Evidence(source_bytes)
 
     try:
         if lang_key == "python":
-            symbols, imports = extract_python_symbols_and_imports(root, source_bytes)
+            symbols, imports = extract_python_symbols_and_imports(root, source_bytes, evidence)
         elif lang_key in ("typescript", "tsx", "javascript"):
-            symbols, imports = extract_typescript_symbols_and_imports(root, source_bytes)
+            symbols, imports = extract_typescript_symbols_and_imports(root, source_bytes, evidence)
         elif lang_key == "go":
-            symbols, imports = extract_go_symbols_and_imports(root, source_bytes)
+            symbols, imports = extract_go_symbols_and_imports(root, source_bytes, evidence)
         else:
             symbols, imports = [], []
     except Exception as exc:
@@ -152,7 +154,11 @@ def parse_source(
         symbols=symbols,
         imports=imports,
         syntax_valid=syntax_valid,
-        error=None,
+        error=None if syntax_valid else "Tree-sitter reported syntax errors (root.has_error)",
+        calls=evidence.calls,
+        bases=evidence.bases,
+        bindings=evidence.bindings,
+        module_name=evidence.module_name,
     )
 
 

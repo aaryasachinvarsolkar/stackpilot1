@@ -1,5 +1,7 @@
 from typing import List, Optional, Tuple
 from tree_sitter import Node
+from app.code_parser.evidence import Evidence, position, qualify
+from app.code_parser.identity import MODULE_NAME
 from app.code_parser.models import CodeSymbol, ImportReference, SymbolKind
 
 
@@ -31,133 +33,102 @@ def _extract_docstring(body_node: Optional[Node], source_bytes: bytes) -> Option
 def extract_python_symbols_and_imports(
     root_node: Node,
     source_bytes: bytes,
+    evidence: Optional[Evidence] = None,
 ) -> Tuple[List[CodeSymbol], List[ImportReference]]:
     symbols: List[CodeSymbol] = []
     imports: List[ImportReference] = []
+    ev = evidence or Evidence(source_bytes)
+    text = ev.text
 
-    def visit(node: Node, parent_name: Optional[str] = None, in_class: bool = False):
-        if node.type == "import_statement":
-            # e.g. import os, sys as system
-            start_line = node.start_point[0] + 1
-            for child in node.children:
-                if child.type == "dotted_name":
-                    imports.append(ImportReference(
-                        module=_get_node_text(child, source_bytes),
-                        line_number=start_line,
-                    ))
-                elif child.type == "aliased_import":
-                    # name as alias
-                    orig = None
-                    alias = None
-                    for sub in child.children:
-                        if sub.type == "dotted_name" and orig is None:
-                            orig = _get_node_text(sub, source_bytes)
-                        elif sub.type == "identifier":
-                            alias = _get_node_text(sub, source_bytes)
-                    if orig:
-                        imports.append(ImportReference(
-                            module=orig,
-                            alias=alias,
-                            line_number=start_line,
-                        ))
+    def bind_pattern(pattern, scope, kind):
+        if not pattern:
+            return
+        if pattern.type == "identifier":
+            ev.bind(scope, pattern, kind)
+        elif pattern.type in ("default_parameter", "typed_default_parameter"):
+            bind_pattern(pattern.child_by_field_name("name"), scope, kind)
+        elif pattern.type in ("typed_parameter", "list_splat_pattern", "dictionary_splat_pattern",
+                              "pattern_list", "tuple_pattern", "list_pattern", "as_pattern_target"):
+            for part in pattern.named_children:
+                bind_pattern(part, scope, kind)
 
-        elif node.type == "import_from_statement":
-            # e.g. from math import sqrt, pi as PI
-            start_line = node.start_point[0] + 1
-            mod_node = node.child_by_field_name("module_name")
-            module_name = _get_node_text(mod_node, source_bytes) if mod_node else ""
-            names: List[str] = []
-            is_wildcard = False
-            for child in node.children:
-                if child.type == "wildcard_import":
-                    is_wildcard = True
-                elif node.field_name_for_child(node.children.index(child)) == "name":
-                    if child.type == "dotted_name":
-                        names.append(_get_node_text(child, source_bytes))
-                    elif child.type == "aliased_import":
-                        sub_name = None
-                        for sub in child.children:
-                            if sub.type == "identifier" and sub_name is None:
-                                sub_name = _get_node_text(sub, source_bytes)
-                        if sub_name:
-                            names.append(sub_name)
-
-            imports.append(ImportReference(
-                module=module_name,
-                names=names,
-                is_wildcard=is_wildcard,
-                line_number=start_line,
-            ))
-
-
-        elif node.type == "class_definition":
-            name_node = node.child_by_field_name("name")
-            class_name = _get_node_text(name_node, source_bytes) if name_node else "<anonymous>"
-            body_node = node.child_by_field_name("body")
-            docstring = _extract_docstring(body_node, source_bytes)
-            start_line = node.start_point[0] + 1
-            end_line = node.end_point[0] + 1
-
-            superclasses_node = node.child_by_field_name("superclasses")
-            sig = None
-            if superclasses_node:
-                sig = f"class {class_name}{_get_node_text(superclasses_node, source_bytes)}"
+    def read_import(node, scope):
+        line, _ = position(node)
+        module = text(node.child_by_field_name("module_name"))
+        specs = []
+        names = []
+        for item in node.children_by_field_name("name"):
+            original = text(item.child_by_field_name("name") or item)
+            alias = item.child_by_field_name("alias")
+            if node.type == "import_statement":
+                local = text(alias) or original.split(".")[0]
+                spec = ev.imported(scope, alias or item, original, local)
+                imports.append(ImportReference(original, alias=text(alias) or None, line_number=line,
+                                               scope_key=scope, bindings=[spec]))
             else:
-                sig = f"class {class_name}"
-
-            symbols.append(CodeSymbol(
-                name=class_name,
-                kind=SymbolKind.CLASS,
-                start_line=start_line,
-                end_line=end_line,
-                parent_symbol=parent_name,
-                signature=sig,
-                docstring=docstring,
+                local = text(alias) or original
+                names.append(local)
+                specs.append(ev.imported(scope, alias or item, original, local))
+        if node.type == "import_from_statement":
+            wildcard = any(c.type == "wildcard_import" for c in node.named_children)
+            imports.append(ImportReference(
+                module, names, wildcard, line_number=line, scope_key=scope,
+                relative_level=len(module) - len(module.lstrip(".")), bindings=specs,
             ))
 
-            # Traverse class body with class_name as parent
-            if body_node:
-                for child in body_node.children:
-                    visit(child, parent_name=class_name, in_class=True)
+    def visit(node, scope=MODULE_NAME, caller=MODULE_NAME, in_class=False):
+        kind = node.type
+        if kind in ("lambda", "generator_expression", "list_comprehension",
+                    "set_comprehension", "dictionary_comprehension"):
+            return  # implicit executable scope, no named caller
+        if kind in ("import_statement", "import_from_statement"):
+            read_import(node, scope)
             return
-
-        elif node.type == "function_definition":
-            name_node = node.child_by_field_name("name")
-            fn_name = _get_node_text(name_node, source_bytes) if name_node else "<anonymous>"
-            params_node = node.child_by_field_name("parameters")
-            ret_node = node.child_by_field_name("return_type")
-            body_node = node.child_by_field_name("body")
-            docstring = _extract_docstring(body_node, source_bytes)
-            start_line = node.start_point[0] + 1
-            end_line = node.end_point[0] + 1
-
-            sig_parts = [f"def {fn_name}"]
-            if params_node:
-                sig_parts.append(_get_node_text(params_node, source_bytes))
-            if ret_node:
-                sig_parts.append(f" -> {_get_node_text(ret_node, source_bytes)}")
-            sig = "".join(sig_parts)
-
-            kind = SymbolKind.METHOD if in_class else SymbolKind.FUNCTION
+        if kind in ("class_definition", "function_definition"):
+            ident = node.child_by_field_name("name")
+            name = text(ident) or "<anonymous>"
+            owner = qualify(scope, name)
+            body = node.child_by_field_name("body")
+            is_class = kind == "class_definition"
+            if is_class:
+                symbol_kind = SymbolKind.CLASS
+                bases = node.child_by_field_name("superclasses")
+                signature = f"class {name}{text(bases)}"
+                if bases:
+                    for base in bases.named_children:
+                        ev.base(owner, base)
+            else:
+                symbol_kind = SymbolKind.METHOD if in_class else SymbolKind.FUNCTION
+                params = node.child_by_field_name("parameters")
+                result = node.child_by_field_name("return_type")
+                signature = f"def {name}{text(params)}"
+                if result:
+                    signature += f" -> {text(result)}"
+                if params:
+                    for param in params.named_children:
+                        bind_pattern(param, owner, "parameter")
+                        default = param.child_by_field_name("value")
+                        if default:
+                            visit(default, scope, caller, in_class)
+            ev.bind(scope, ident, symbol_kind.value)
             symbols.append(CodeSymbol(
-                name=fn_name,
-                kind=kind,
-                start_line=start_line,
-                end_line=end_line,
-                parent_symbol=parent_name,
-                signature=sig,
-                docstring=docstring,
+                name, symbol_kind, position(node)[0], node.end_point[0] + 1,
+                parent_symbol=None if scope == MODULE_NAME else scope.rsplit(".", 1)[-1],
+                signature=signature, docstring=_extract_docstring(body, source_bytes),
+                qualified_name=owner, declaration_column=position(ident or node)[1], scope_key=scope,
             ))
-
-            # Traverse function body for nested functions or inner classes
-            if body_node:
-                for child in body_node.children:
-                    visit(child, parent_name=fn_name, in_class=False)
+            if body:
+                visit(body, owner, caller if is_class else owner, is_class)
             return
-
-        # Fall through to children
-        for child in node.children:
-            visit(child, parent_name=parent_name, in_class=in_class)
+        if kind == "call":
+            ev.call(node, caller, scope)
+        elif kind in ("assignment", "augmented_assignment", "for_statement"):
+            bind_pattern(node.child_by_field_name("left"), scope, "local")
+        elif kind in ("named_expression", "as_pattern"):
+            bind_pattern(node.child_by_field_name("name" if kind == "named_expression" else "alias"),
+                         scope, "local")
+        for child in node.named_children:
+            visit(child, scope, caller, in_class)
 
     visit(root_node)
     return symbols, imports
