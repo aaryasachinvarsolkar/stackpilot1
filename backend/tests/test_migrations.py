@@ -156,14 +156,14 @@ async def test_baseline_revision_reproduces_the_pre_alembic_schema_exactly(tmp_p
     assert table_shape(fresh) == table_shape(legacy)
 
 
-async def test_there_is_a_single_linear_history_ending_at_0004():
+async def test_there_is_a_single_linear_history_ending_at_0005():
     from alembic.script import ScriptDirectory
 
     script = ScriptDirectory.from_config(alembic_config())
-    assert head_revision() == "0004"
-    assert script.get_heads() == ["0004"], "there must be exactly one head (no branches)"
-    assert [r.revision for r in script.walk_revisions()] == ["0004", "0003", "0002", "0001"]
-    assert [r.down_revision for r in script.walk_revisions()] == ["0003", "0002", "0001", None]
+    assert head_revision() == "0005"
+    assert script.get_heads() == ["0005"], "there must be exactly one head (no branches)"
+    assert [r.revision for r in script.walk_revisions()] == ["0005", "0004", "0003", "0002", "0001"]
+    assert [r.down_revision for r in script.walk_revisions()] == ["0004", "0003", "0002", "0001", None]
 
 
 
@@ -196,7 +196,7 @@ async def test_legacy_database_is_stamped_then_upgraded_without_changing_any_val
     assert snapshot(db) == before, "stamping must not touch data"
 
     await alembic_run(command.upgrade, db, "head")
-    assert revision_of(db) == "0004"
+    assert revision_of(db) == "0005"
     assert snapshot(db) == before, "every original value of every row must be identical after upgrade"
 
     integrity_ok(db)
@@ -233,7 +233,7 @@ async def test_upgrade_twice_is_a_no_op(tmp_path):
     after_first = (snapshot(db), table_shape(db))
     await alembic_run(command.upgrade, db, "head")
     assert (snapshot(db), table_shape(db)) == after_first
-    assert revision_of(db) == "0004"
+    assert revision_of(db) == "0005"
 
 
 
@@ -313,7 +313,7 @@ async def test_guard_builds_the_schema_on_a_completely_empty_database(tmp_path):
         await ensure_database_ready(engine)
     finally:
         await engine.dispose()
-    assert revision_of(db) == "0004"
+    assert revision_of(db) == "0005"
     assert {"projects", "project_files", "conversations", "messages", "code_chunks", "embeddings"} <= names(db, "table")
     assert {"status", "grounding"} <= set(columns(db, "messages"))
 
@@ -482,11 +482,11 @@ async def test_upgrade_downgrade_upgrade_round_trips(tmp_path):
     db = await db_at_0002(tmp_path)
     shape_0002 = table_shape(db)
     await alembic_run(command.upgrade, db, "head")
-    shape_0004 = table_shape(db)
+    shape_0005 = table_shape(db)
     await alembic_run(command.downgrade, db, "0002")
     assert table_shape(db) == shape_0002
     await alembic_run(command.upgrade, db, "head")
-    assert table_shape(db) == shape_0004 and revision_of(db) == "0004"
+    assert table_shape(db) == shape_0005 and revision_of(db) == "0005"
     integrity_ok(db)
 
 
