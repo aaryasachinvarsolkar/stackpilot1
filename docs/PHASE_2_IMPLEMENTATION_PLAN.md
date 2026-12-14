@@ -1,6 +1,8 @@
 # Phase 2 implementation plan · StackPilot
 
-## Resume here after G1.1 · 14 December 2026
+## Resume here after G1.3 · 14 December 2026
+
+G1.3 restore workflow verification and the read-only original-project mapping are recorded in [the G1.3 recovery report](G1_3_RECOVERY_REPORT.md). All seven developer workspaces exist and are readable. No original restoration is required or pending. The old missing paths were in the isolated 3001/8001 preview.
 
 Phase 1 and Phase 2 shipped at `e70234b`. See [the handover](PHASE_2_HANDOVER.md) for setup and contracts. The original proposal below is historical.
 
@@ -8,12 +10,13 @@ Phase 1 and Phase 2 shipped at `e70234b`. See [the handover](PHASE_2_HANDOVER.md
 - **G1.1** · Find the local checkpoint with `git log -1 --grep="fix: ensure persistent project workspaces and safe import lifecycle"`. ZIP, GitHub archive and starter imports stage under the configured root, publish into a UUID directory and verify availability before commit. Relative roots resolve from the backend directory. Keep existing absolute paths and schema 0005. The default Git-ignored root is `backend/workspaces`. Use persistent storage outside the system temporary directory for managed imports.
 - **Diagnosis** · The old 3001/8001 preview had six copied rows pointing to absent isolated folders. The developer database on 3000/8000 had seven readable workspaces. The 3002/8002 QA environment has a distinct database, including a separate aquaguard project. Recheck configuration and project IDs before acting. Never redirect a test database into live workspaces.
 - **G1.1 verification** · The isolated checkpoint passed 414 backend tests (one Starlette deprecation warning), 409 frontend tests, typechecking and the production build. After archive removal and one manual index, a disposable two-file upload retained its bytes, ID, generation 1 and one dependency across a backend restart from another working directory. The earlier combined working tree passed 420 backend and 410 frontend tests including pending work.
+- **G1.2** · Checkpoint `39774ad` adds automatic initial indexing, bounded abandoned-build recovery, and retry UI. See [the G1.2 verification report](G1_2_VERIFICATION_REPORT.md) for the recorded tests and preview results.
 
 ### Remaining work and approval boundaries
 
-1. Inspect `git status -sbuall` and the unstaged diff first. The original working tree contains separate automatic indexing and restore changes, plus an unrelated Monaco editor edit. Preserve them. A checkout of the committed snapshots alone has manual indexing and a missing-source notice.
-2. Await G1.2 approval before reviewing the existing queue, restart handling, status polling and automatic graph refresh. Verify these on disposable imports with the mock provider and both code execution and code sharing disabled.
-3. Reserve source restoration for G1.3. Obtain separate approval before modifying or indexing the six original projects. Investigate the original aquaguard syntax diagnostic independently. No original sources needed recovery at this audit.
+1. **G1.3 complete** · Existing restore controls were verified on a disposable QA project. All seven original developer workspaces are present and readable; no original restoration or project-record change is required.
+2. **G1.4 remaining** · Verify restore of a disposable multi-file project, its cross-file dependency edges after automatic indexing, and Impact Analysis on that restored project. Capture corresponding screenshots. Do not modify original project records, workspaces, or indexes during this verification.
+3. Investigate the original aquaguard syntax diagnostic independently if needed.
 4. Keep G2 function visualization and Member 2's semantic retrieval and agent work separate. Check published branches before changes. Do not push without approval.
 
 ## Original proposal
