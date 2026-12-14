@@ -9,6 +9,8 @@ export interface ProjectApiItem {
   languages: string[];
   file_count: number;
   workspace_exists: boolean;
+  workspace_status?: "available" | "missing" | "inaccessible";
+  index_status?: string;
   origin: string;
   last_indexed?: string;
   created_at: string;
@@ -154,11 +156,23 @@ export const createProject = (payload: { name: string; description?: string; tem
     body: JSON.stringify({ ...payload, source_type: "blank" }),
   });
 
-export const uploadProjectZip = (formData: FormData) =>
-  call<ProjectApiItem>(`${API_BASE_URL}/api/projects/upload`, {
-    method: "POST",
-    body: formData,
+// Upload completion marks the transition to server validation and preparation.
+// The extraction endpoint does not expose finer-grained progress.
+export function uploadProjectZip(body: FormData, uploaded?: () => void): Promise<ApiResult<ProjectApiItem>> {
+  return new Promise(resolve => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", API_BASE_URL + "/api/projects/upload");
+    xhr.responseType = "json";
+    xhr.upload.onload = () => uploaded?.();
+    xhr.onerror = xhr.onabort = () => resolve({ ok: false, status: 0, message: "Upload interrupted. Check the dashboard before retrying." });
+    xhr.onload = () => {
+      const ok = xhr.status >= 200 && xhr.status < 300;
+      resolve({ ok, status: xhr.status, data: ok ? xhr.response : undefined,
+        message: typeof xhr.response?.detail === "string" ? xhr.response.detail : undefined });
+    };
+    xhr.send(body);
   });
+}
 
 export const importGitProject = (payload: { name: string; git_url: string; branch?: string; description?: string }) =>
   call<ProjectApiItem>(`${API_BASE_URL}/api/projects/git`, {

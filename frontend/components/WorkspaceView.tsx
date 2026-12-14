@@ -57,6 +57,7 @@ import { RealProjectGraph } from "@/components/RealProjectGraph";
 import { RealImpactView } from "@/components/RealImpactView";
 import { LivePreview } from "@/components/LivePreview";
 import { RealPreviewView } from "@/components/RealPreviewView";
+import { RestoreSource } from "./RestoreSource";
 import { useChangeFlow } from "@/lib/useChangeFlow";
 
 export type ProjectRef = { kind: "real"; name: string } | { kind: "sample" };
@@ -115,7 +116,7 @@ type Notice = { tone: "info" | "error"; text: string };
 
 export function WorkspaceView({ project, onBack, onOpenSample, onDirtyChange }: WorkspaceViewProps) {
   const isSample = project.kind === "sample";
-  const [tab, setTab] = useState<Tab>(project.kind === "real" ? "run" : "code");
+  const [tab, setTab] = useState<Tab>("code");
   // Counts saves, applied changes and undos, so the live preview knows when to load the page again.
   const [changeCount, setChangeCount] = useState(0);
   const [scenarioSelected, setScenarioSelected] = useState(false);
@@ -146,12 +147,16 @@ export function WorkspaceView({ project, onBack, onOpenSample, onDirtyChange }: 
 
   const name = project.kind === "real" ? project.name : SAMPLE_PROJECT.name;
 
+  const [reload, setReload] = useState(0);
+  const info = !isSample && meta.status === "ok" && meta.data.name === name ? meta.data : undefined;
+  const unavailable = !info?.workspace_exists;
+
   // Reset when another project is opened
   useEffect(() => {
     sessionRef.current += 1;
     openFilesRef.current = [];
     saveStatesRef.current = {};
-    setTab(project.kind === "real" ? "run" : "code");
+    setTab("code");
     setScenarioSelected(false);
     setSelectedPath(null);
     setCollapsed(new Set());
@@ -382,7 +387,7 @@ export function WorkspaceView({ project, onBack, onOpenSample, onDirtyChange }: 
     return () => {
       cancelled = true;
     };
-  }, [project.kind, project.kind === "real" ? project.name : ""]);
+  }, [project.kind, project.kind === "real" ? project.name : "", reload]);
 
   const sampleFile = isSample && selectedPath ? SAMPLE_FILE_BY_PATH[selectedPath] : undefined;
   const fileCount = useMemo(() => (tree.status === "ok" ? countFiles(tree.data) : 0), [tree]);
@@ -413,8 +418,9 @@ export function WorkspaceView({ project, onBack, onOpenSample, onDirtyChange }: 
               </>
             ) : meta.status === "ok" ? (
               <>
-                {meta.data.workspace_exists ? <Chip tone="emerald">Real files on disk</Chip> : <Chip tone="amber">Folder missing on disk</Chip>}
-                <Chip tone="slate">{meta.data.file_count} files</Chip>
+                {unavailable ? <Chip tone="amber">Source unavailable</Chip> : <>
+                  <Chip tone="slate">{meta.data.file_count} files</Chip>
+                </>}
               </>
             ) : meta.status === "loading" ? (
               <Chip tone="slate">Loading project...</Chip>
@@ -440,6 +446,9 @@ export function WorkspaceView({ project, onBack, onOpenSample, onDirtyChange }: 
         </button>
       </div>
 
+      {info && unavailable ? <RestoreSource key={info.id} project={info}
+        inaccessible={info.workspace_status === "inaccessible"}
+        reload={() => setReload(n => n + 1)}/> : <>
       {/* tabs */}
       <div className="shrink-0 px-3 border-b border-slate-800 flex items-center justify-between" role="tablist" data-testid="workspace-tabs">
         <div className="flex items-center gap-1">
@@ -550,14 +559,15 @@ export function WorkspaceView({ project, onBack, onOpenSample, onDirtyChange }: 
           </div>
         )}
 
-        {tab === "graph" && (
+        {tab === "graph" && (isSample || info) && (
           <div className="h-full w-full flex min-h-0 overflow-hidden">
             <div className="flex-1 min-w-0 flex flex-col min-h-0">
               {isSample ? (
                 <LayerGraph showScenario={scenarioSelected} />
               ) : (
                 <RealProjectGraph
-                  projectId={name}
+                  projectId={info?.id ?? name}
+                  fileCount={info?.file_count}
                   onSelectFile={(p) => {
                     selectFile(p);
                     setTab("code");
@@ -605,6 +615,7 @@ export function WorkspaceView({ project, onBack, onOpenSample, onDirtyChange }: 
           )
         )}
       </div>
+      </>}
     </div>
   );
 }

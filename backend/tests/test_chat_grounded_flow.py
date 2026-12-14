@@ -331,6 +331,17 @@ async def test_history_returns_the_stored_grounding_metadata(async_client, proje
     assert data[-1]["status"] == "answered_verified" and data[-1]["grounding"] == body["grounding"]
 
 
+async def test_history_loses_verification_when_cited_file_disappears(async_client, project, planted, provider):
+    provider.respond = lambda url, body: reply(structured("x", [valid_citation(provider)]))
+    body = (await ask(async_client, project)).json()
+    path = Path(project["root_path"]) / body["citations"][0]["file_path"]
+    path.rename(path.with_suffix(".offline"))
+    history = (await async_client.get(f"/api/projects/{project['id']}/chat/history")).json()
+    assert history[-1]["status"] == "answered_unverified"
+    assert history[-1]["citations"][0]["status"] == "stale"
+    assert history[-1]["grounding"] is None
+
+
 async def test_clearing_the_history_removes_grounded_and_legacy_messages(async_client, project, planted, provider):
     await insert_legacy_conversation(project["id"])
     await ask(async_client, project)

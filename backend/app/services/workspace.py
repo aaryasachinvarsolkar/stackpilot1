@@ -54,7 +54,22 @@ class UnsafePathError(ValueError):
 
 def workspaces_root() -> Path:
     configured = (settings.WORKSPACES_ROOT or "").strip()
-    return (Path(configured) if configured else BACKEND_DIR / "workspaces").resolve()
+    return (BACKEND_DIR / (configured or "workspaces")).resolve()
+
+
+def workspace_status(path: str | Path) -> str:
+    root = Path(path)
+    try:
+        info = root.lstat()
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return "inaccessible"
+        with os.scandir(root) as entries:
+            next(entries, None)
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "inaccessible"
+    return "available"
 
 
 def validate_project_name(name: str) -> str:
@@ -78,8 +93,8 @@ def project_dir_for(name: str) -> Path:
     except ValueError as exc:
         raise UnsafePathError(str(exc)) from exc
     root = workspaces_root()
-    target = (root / name).resolve()
-    if target.parent != root:
+    target = root / name
+    if target.resolve().parent != root or target.is_symlink() or target.is_junction():
         raise UnsafePathError(PATH_ERROR_MESSAGE)
     return target
 

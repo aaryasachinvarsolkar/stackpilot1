@@ -1,4 +1,6 @@
-import io
+import asyncio
+import tempfile
+from pathlib import Path
 import logging
 import os
 import shutil
@@ -28,7 +30,7 @@ from app.services.workspace import (
     GitUrlError,
     UnsafePathError,
     count_workspace_files,
-    project_dir_for,
+    project_dir_for, workspaces_root, workspace_status,
     validate_project_name,
     detect_project_languages,
     extract_zip_archive,
@@ -217,6 +219,8 @@ class ProjectResponse(BaseModel):
     is_indexed: bool
     languages: List[str]
     file_count: int  # measured on disk at request time, not the stored value
+    workspace_status: str
+    index_status: str
     workspace_exists: bool
     origin: str  # unclassified | user | import | upload | git | seed
     last_indexed: Optional[str] = None
@@ -224,7 +228,8 @@ class ProjectResponse(BaseModel):
 
 
 def to_response(p: Project, state: ProjectIndexState | None = None) -> ProjectResponse:
-    on_disk = count_workspace_files(p.root_path)
+    folder = workspace_status(p.root_path)
+    on_disk = count_workspace_files(p.root_path) if folder == "available" else None
     return ProjectResponse(
         id=p.id,
         name=p.name,
@@ -234,6 +239,8 @@ def to_response(p: Project, state: ProjectIndexState | None = None) -> ProjectRe
         languages=p.languages or [],
         file_count=on_disk or 0,
         workspace_exists=on_disk is not None,
+        workspace_status=folder,
+        index_status=known_status(state, p.is_indexed),
         origin=p.origin,
         last_indexed=p.last_indexed_at.strftime("%Y-%m-%d %H:%M") if p.last_indexed_at else "Pending",
         created_at=p.created_at.isoformat(),
@@ -274,60 +281,9 @@ async def create_project(payload: ProjectCreateRequest, db: AsyncSession = Depen
             detail=f"Creating a project from source '{payload.source_type}' is not implemented yet.",
         )
 
-    existing = (
-        (await db.execute(select(Project).where(func.lower(Project.name) == payload.name.lower()))).scalars().first()
-    )
-    if existing:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Project '{payload.name}' already exists.")
-
-    try:
-        proj_dir = project_dir_for(payload.name)
-    except UnsafePathError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
-
-    # exist_ok=False makes folder creation atomic: we never adopt or write into a folder that
-    # already holds someone's files (e.g. one left on disk after a project was unregistered).
-    try:
-        proj_dir.mkdir(parents=True, exist_ok=False)
-    except FileExistsError:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"A workspace folder named '{payload.name}' already exists on disk.",
-        )
-    except OSError:
-        logger.exception("Could not create workspace folder %s", proj_dir)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Could not create workspace folder.")
-
     template = payload.template or DEFAULT_TEMPLATE
-    try:
-        scaffold_starter_project(str(proj_dir), template)
-        project = Project(
-            id=str(uuid.uuid4()),
-            name=payload.name,
-            description=payload.description or f"Project created with {template} starter.",
-            root_path=str(proj_dir),
-            is_indexed=False,
-            origin="user",
-            languages=TEMPLATE_LANGUAGES[template],
-            file_count=count_workspace_files(proj_dir) or 0,
-            last_indexed_at=None,
-        )
-        db.add(project)
-        await db.commit()
-        await db.refresh(project)
-    except IntegrityError:
-        # Lost a race with a concurrent request that registered the same name (unique index).
-        await db.rollback()
-        shutil.rmtree(proj_dir, ignore_errors=True)
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Project '{payload.name}' already exists.")
-    except Exception:
-        # Only the folder created a moment ago by this request is removed.
-        await db.rollback()
-        shutil.rmtree(proj_dir, ignore_errors=True)
-        logger.exception("Project creation failed for '%s'", payload.name)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Project creation failed.")
-
-    return to_response(project)
+    return await _publish(db, payload.name, "user", payload.description or
+                          f"Project created with {template} starter.", template=template)
 
 
 @router.get("/{project_id}", response_model=ProjectResponse)
@@ -382,20 +338,80 @@ async def _read_upload_limited(file: UploadFile) -> bytes:
     return b"".join(chunks)
 
 
-def _extract_or_raise(zip_bytes: bytes, proj_dir) -> int:
-    """Extract an archive into proj_dir; every failure becomes a client-safe HTTP error and leaves no folder behind."""
+async def _check_name(db, name):
+    if await db.scalar(select(Project.id).where(func.lower(Project.name) == name.lower())):
+        raise HTTPException(409, f"Project '{name}' already exists.")
     try:
-        return extract_zip_archive(zip_bytes, proj_dir)
+        if project_dir_for(name).exists():
+            raise HTTPException(409, "A workspace with this name already exists on disk.")
+    except UnsafePathError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+def _prepare(stage, archive, template):
+    if template:
+        scaffold_starter_project(str(stage), template)
+        return TEMPLATE_LANGUAGES[template]
+    try:
+        extract_zip_archive(archive, stage)
     except ArchiveTooLargeError as exc:
-        shutil.rmtree(proj_dir, ignore_errors=True)
-        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(exc))
+        raise HTTPException(413, str(exc)) from exc
     except ArchiveError as exc:
-        shutil.rmtree(proj_dir, ignore_errors=True)
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
-    except Exception:
-        shutil.rmtree(proj_dir, ignore_errors=True)
-        logger.exception("Unexpected failure while extracting an archive into %s", proj_dir)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=_IMPORT_FAILED)
+        raise HTTPException(400, str(exc)) from exc
+    return detect_project_languages(stage)
+
+
+async def _publish(db, name, origin, description, *, archive=None, template=None):
+    """Only a fully prepared directory can become visible to the project."""
+    await _check_name(db, name)
+    pid = str(uuid.uuid4())
+    published = False
+    try:
+        root = workspaces_root()
+        if settings.ENVIRONMENT != "test" and root.is_relative_to(Path(tempfile.gettempdir()).resolve()):
+            raise HTTPException(503, "Set WORKSPACES_ROOT outside temporary storage before importing projects.")
+        root.mkdir(parents=True, exist_ok=True)
+        dest = project_dir_for(pid)
+        with tempfile.TemporaryDirectory(dir=root, prefix=".staging-") as temp:
+            stage = Path(temp) / "source"
+            def prepare():
+                languages = _prepare(stage, archive, template)
+                return languages, count_workspace_files(stage) or 0
+
+            task = asyncio.create_task(asyncio.to_thread(prepare))
+            try:
+                languages, count = await asyncio.shield(task)
+            except asyncio.CancelledError:
+                await task  # Do not clean a staging area while extraction is still writing.
+                raise
+            if os.path.lexists(dest):
+                raise HTTPException(409, "Destination already exists. No source was overwritten.")
+            stage.rename(dest)
+            published = True
+            project = Project(id=pid, name=name, description=description, origin=origin)
+            project.root_path = str(dest)
+            project.languages, project.file_count, project.is_indexed = languages, count, False
+            db.add(project)
+            await db.flush()
+            result = to_response(project)
+            if not result.workspace_exists:
+                raise HTTPException(503, "Published workspace is unavailable. Import was not completed.")
+            await db.commit()
+            published = False  # No cleanup after successful commit, even if delivery fails.
+    except BaseException as exc:
+        await db.rollback()
+        if published:
+            # A cancelled/ambiguous commit may already have registered this directory.
+            owner = await db.scalar(select(Project.id).where(Project.root_path == str(dest)))
+            if owner is None:
+                shutil.rmtree(dest, ignore_errors=True)
+        if isinstance(exc, IntegrityError):
+            raise HTTPException(409, f"Project '{name}' already exists.") from exc
+        if isinstance(exc, HTTPException) or not isinstance(exc, Exception):
+            raise
+        logger.exception("Workspace publication failed for %s", name)
+        raise HTTPException(500, _IMPORT_FAILED) from exc
+    return result
 
 
 @router.post("/upload", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
@@ -411,52 +427,13 @@ async def upload_project_zip(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
 
-    existing = (
-        (await db.execute(select(Project).where(func.lower(Project.name) == clean_name.lower()))).scalars().first()
-    )
-    if existing:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Project '{clean_name}' already exists.")
-
-    try:
-        proj_dir = project_dir_for(clean_name)
-    except UnsafePathError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
-
-    if proj_dir.exists():
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"A workspace folder named '{clean_name}' already exists on disk.",
-        )
-
+    await _check_name(db, clean_name)
     zip_bytes = await _read_upload_limited(file)
     if not zip_bytes:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded file is empty.")
 
-    extracted_count = _extract_or_raise(zip_bytes, proj_dir)
-    try:
-        langs = detect_project_languages(proj_dir)
-        total_files = count_workspace_files(proj_dir) or extracted_count
-
-        project = Project(
-            id=str(uuid.uuid4()),
-            name=clean_name,
-            description=description or f"Imported from uploaded ZIP archive ({file.filename}).",
-            root_path=str(proj_dir),
-            is_indexed=False,
-            origin="upload",
-            languages=langs,
-            file_count=total_files,
-            last_indexed_at=None,
-        )
-        db.add(project)
-        await db.commit()
-        await db.refresh(project)
-        return to_response(project)
-    except Exception as exc:
-        shutil.rmtree(proj_dir, ignore_errors=True)
-        await db.rollback()
-        logger.exception("Failed to import uploaded project %s", clean_name)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=_IMPORT_FAILED)
+    return await _publish(db, clean_name, "upload",
+                          description or f"Imported from uploaded ZIP archive ({file.filename}).", archive=zip_bytes)
 
 
 @router.post("/git", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
@@ -466,23 +443,7 @@ async def import_git_project(
 ):
     """Clone/import a project from a public GitHub repository link."""
     clean_name = payload.name.strip()
-    existing = (
-        (await db.execute(select(Project).where(func.lower(Project.name) == clean_name.lower()))).scalars().first()
-    )
-    if existing:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Project '{clean_name}' already exists.")
-
-    try:
-        proj_dir = project_dir_for(clean_name)
-    except UnsafePathError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
-
-    if proj_dir.exists():
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"A workspace folder named '{clean_name}' already exists on disk.",
-        )
-
+    await _check_name(db, clean_name)
     try:
         owner, repo = parse_github_url(payload.git_url)
     except GitUrlError as exc:
@@ -522,31 +483,8 @@ async def import_git_project(
             detail=f"Could not download repository archive from GitHub ({owner}/{repo}). Verify it is a public repository.",
         )
 
-    extracted_count = _extract_or_raise(zip_bytes, proj_dir)
-    try:
-        langs = detect_project_languages(proj_dir)
-        total_files = count_workspace_files(proj_dir) or extracted_count
-
-        project = Project(
-            id=str(uuid.uuid4()),
-            name=clean_name,
-            description=payload.description or f"Imported from GitHub: {owner}/{repo}",
-            root_path=str(proj_dir),
-            is_indexed=False,
-            origin="git",
-            languages=langs,
-            file_count=total_files,
-            last_indexed_at=None,
-        )
-        db.add(project)
-        await db.commit()
-        await db.refresh(project)
-        return to_response(project)
-    except Exception as exc:
-        shutil.rmtree(proj_dir, ignore_errors=True)
-        await db.rollback()
-        logger.exception("Failed to import git project %s", clean_name)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=_IMPORT_FAILED)
+    return await _publish(db, clean_name, "git", payload.description or f"Imported from GitHub: {owner}/{repo}",
+                          archive=zip_bytes)
 
 
 @router.get("/{project_id}/impact", response_model=ImpactResult)
@@ -575,5 +513,8 @@ async def get_project_graph(
     max_links: int = Query(80, ge=1, le=1000),
 ):
     """File inventory or verified relationships. Local symbol neighborhoods include both directions."""
+    folder = workspace_status(project.root_path)
+    if folder != "available":
+        raise HTTPException(409, detail={"code": "workspace_" + folder,
+            "message": "Project source folder is " + folder + ". Restore access before indexing."})
     return await get_graph(db, project, level, symbol_id, depth, max_nodes, max_links)
-

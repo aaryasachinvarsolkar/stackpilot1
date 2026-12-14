@@ -34,6 +34,7 @@ export function CreateProjectDialog({ open, onClose, onCreated }: CreateProjectD
   const [selectedZip, setSelectedZip] = useState<File | null>(null);
 
   const [touched, setTouched] = useState(false);
+  const [stage, setStage] = useState("");
   const [busy, setBusy] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -87,6 +88,8 @@ export function CreateProjectDialog({ open, onClose, onCreated }: CreateProjectD
     setServerError(null);
     if (problem) return;
 
+    setStage(mode === "upload" ? "Uploading ZIP..." : mode === "git"
+      ? "Downloading, validating and preparing workspace..." : "Preparing workspace...");
     setBusy(true);
 
     try {
@@ -109,7 +112,7 @@ export function CreateProjectDialog({ open, onClose, onCreated }: CreateProjectD
         formData.append("name", name);
         if (description) formData.append("description", description);
 
-        const res = await uploadProjectZip(formData);
+        const res = await uploadProjectZip(formData, () => setStage("Validating archive and preparing workspace..."));
         setBusy(false);
         if (res.ok && res.data) {
           onCreated(res.data);
@@ -316,7 +319,7 @@ export function CreateProjectDialog({ open, onClose, onCreated }: CreateProjectD
             {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             <span>
               {busy
-                ? "Working..."
+                ? stage
                 : mode === "upload"
                 ? "Upload"
                 : mode === "git"

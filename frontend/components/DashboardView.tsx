@@ -14,6 +14,7 @@ export interface ProjectItem {
   description: string;
   fileCount: number;
   workspaceExists: boolean;
+  workspaceStatus?: string;
   origin: string;
 }
 
@@ -41,6 +42,7 @@ export function DashboardView({ onOpenProject, onNewProject, refreshKey }: Dashb
           description: p.description ?? "",
           fileCount: p.file_count,
           workspaceExists: p.workspace_exists,
+          workspaceStatus: p.workspace_status,
           origin: p.origin,
         }))
       );
@@ -162,7 +164,7 @@ export function DashboardView({ onOpenProject, onNewProject, refreshKey }: Dashb
                       {project.workspaceExists ? (
                         <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 font-mono text-[10px] font-semibold">Folder found</span>
                       ) : (
-                        <span className="px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-300 font-mono text-[10px] font-semibold">Folder missing on disk</span>
+                        <span className="px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-300 font-mono text-[10px] font-semibold">{project.workspaceStatus === "inaccessible" ? "Folder inaccessible" : "Source missing - restore"}</span>
                       )}
                       {project.origin === "unclassified" && (
                         <span
@@ -190,7 +192,7 @@ export function DashboardView({ onOpenProject, onNewProject, refreshKey }: Dashb
                 <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-500 font-mono">
                   <div className="flex items-center gap-1.5" title="Files currently on disk (ignored folders excluded)">
                     <FileCode className="h-3.5 w-3.5 text-slate-400" />
-                    <span>{project.fileCount} files</span>
+                    <span>{project.workspaceExists ? project.fileCount + " files" : "Source unavailable"}</span>
                   </div>
                   <span title="How this project was created. 'unclassified' means unknown.">origin: {project.origin}</span>
                 </div>

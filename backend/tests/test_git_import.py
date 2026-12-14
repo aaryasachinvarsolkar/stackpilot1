@@ -197,7 +197,7 @@ async def test_supported_url_imports_and_requests_the_exact_archive_of_the_right
     assert res.status_code == 201, res.text
     assert requested == [archive_url()], "the repository name 'widget' must not be altered"
     body = res.json()
-    root = sandbox / "workspaces" / body["name"]
+    root = sandbox / "workspaces" / body["id"]
     assert (root / "README.md").exists() and (root / "src" / "app.py").exists()
     assert not (root / "widget-main").exists()
     assert body["description"] == "Imported from GitHub: acme/widget"
@@ -325,7 +325,7 @@ async def test_a_streamed_download_in_many_chunks_is_reassembled(async_client, s
     install_fake(monkeypatch, {archive_url(): FakeResponse(200, [data[i:i + 7] for i in range(0, len(data), 7)])})
     res = await import_git(async_client)
     assert res.status_code == 201
-    assert (sandbox / "workspaces" / res.json()["name"] / "src" / "app.py").read_text() == "print('hi')\n" * 20
+    assert (sandbox / "workspaces" / res.json()["id"] / "src" / "app.py").read_text() == "print('hi')\n" * 20
 
 
 # ---------------------------------------------------------------------------------------------------------------

@@ -12,6 +12,8 @@ const GraphCanvas = dynamic(() => import("./graph/GraphCanvas"), { ssr: false,
 
 interface Props {
   projectId: string;
+  fileCount?: number;
+  onRefresh?: () => void;
   onSelectFile?: (path: string) => void;
 }
 
@@ -46,7 +48,7 @@ function GraphStatus({ meta }: { meta: NonNullable<ProjectGraphData["meta"]> }) 
   </div>;
 }
 
-function FileGraph({projectId,onSelectFile}: Props) {
+function FileGraph({projectId,onSelectFile,fileCount,onRefresh}: Props) {
   const [data,setData] = useState<ProjectGraphData>();
   const [busy,setBusy] = useState("Loading graph…");
   const [error,setError] = useState("");
@@ -62,6 +64,7 @@ function FileGraph({projectId,onSelectFile}: Props) {
     try {
       const result = await (index ? reindexGraph : getProjectGraph)(projectId, controller.signal);
       if (controller.signal.aborted) return;
+      onRefresh?.();
       if (!result.ok || !result.data?.meta || !Array.isArray(result.data.nodes) || !Array.isArray(result.data.links)) {
         setError(result.message || "Missing graph or freshness information.");
       } else setData(result.data);
@@ -70,7 +73,7 @@ function FileGraph({projectId,onSelectFile}: Props) {
     } finally {
       if (!controller.signal.aborted) setBusy("");
     }
-  },[projectId]);
+  },[projectId,onRefresh]);
   useEffect(() => {
     void refresh(false);
     return () => pending.current?.abort();
@@ -80,11 +83,14 @@ function FileGraph({projectId,onSelectFile}: Props) {
     onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented) setExpanded(false); }}>
     <GraphToolbar busy={!!busy} expanded={expanded} expand={() => setExpanded(!expanded)} refresh={refresh}/>
     {data?.meta && <GraphStatus meta={data.meta}/>}
+    {data?.meta?.freshness === "fresh" && !data.links.length && data.nodes.length > 0 &&
+      <div className="g-status">{data.nodes.some(n=>n.analyzed)
+        ? "No resolved dependencies between visible files." : "No supported source files in this inventory."}</div>}
     {busy ? <div role="status" className="g-message"><Loader2 className="animate-spin"/>{busy}</div>
       : error ? <div role="alert" className="g-message"><strong>Graph unavailable</strong>{error}
           <button onClick={() => refresh(false)}>Try again</button></div>
       : data?.nodes.length ? <GraphCanvas mode={mode} data={data} onOpen={onSelectFile}/>
-      : <div className="g-message"><FileStack/><strong>No supported files to display</strong>
-          This project may be empty or contain only unsupported file types.</div>}
+      : <div className="g-message"><FileStack/><strong>{fileCount === 0 ? "The workspace is empty" : "No supported source files"}</strong>
+          Add supported Python, JavaScript, TypeScript or Go files and reindex.</div>}
   </section>;
 }

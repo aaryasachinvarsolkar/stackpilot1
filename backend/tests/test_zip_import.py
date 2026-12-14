@@ -82,7 +82,7 @@ async def test_valid_archive_with_a_top_level_folder_imports_and_the_folder_is_s
     ])
     res = await upload(async_client, name, data)
     assert res.status_code == 201, res.text
-    root = workspace_of(sandbox, name)
+    root = workspace_of(sandbox, res.json()["id"])
     assert (root / "README.md").read_text() == "# hi\n"
     assert (root / "src" / "app.py").read_text() == "print(1)\n"
     assert (root / "src" / "pkg" / "util.py").read_text() == "x = 1\n"
@@ -95,15 +95,15 @@ async def test_flat_archive_without_a_shared_folder_keeps_its_layout(async_clien
     name = new_name()
     res = await upload(async_client, name, make_zip([("a.py", "a"), ("lib/b.py", "b")]))
     assert res.status_code == 201, res.text
-    assert (workspace_of(sandbox, name) / "a.py").read_text() == "a"
-    assert (workspace_of(sandbox, name) / "lib" / "b.py").read_text() == "b"
+    assert (workspace_of(sandbox, res.json()["id"]) / "a.py").read_text() == "a"
+    assert (workspace_of(sandbox, res.json()["id"]) / "lib" / "b.py").read_text() == "b"
 
 
 async def test_archive_with_two_top_level_folders_is_not_stripped(async_client, sandbox):
     name = new_name()
     res = await upload(async_client, name, make_zip([("one/a.py", "a"), ("two/b.py", "b")]))
     assert res.status_code == 201, res.text
-    assert (workspace_of(sandbox, name) / "one" / "a.py").exists() and (workspace_of(sandbox, name) / "two" / "b.py").exists()
+    assert (workspace_of(sandbox, res.json()["id"]) / "one" / "a.py").exists() and (workspace_of(sandbox, res.json()["id"]) / "two" / "b.py").exists()
 
 
 async def test_ignored_folders_are_skipped_silently_and_the_rest_imports(async_client, sandbox):
@@ -113,7 +113,7 @@ async def test_ignored_folders_are_skipped_silently_and_the_rest_imports(async_c
     ])
     res = await upload(async_client, name, data)
     assert res.status_code == 201, res.text
-    root = workspace_of(sandbox, name)
+    root = workspace_of(sandbox, res.json()["id"])
     assert (root / "src" / "main.py").exists()
     assert not (root / ".git").exists() and not (root / "node_modules").exists() and not (root / "__pycache__").exists()
 
@@ -122,15 +122,15 @@ async def test_unicode_and_spaced_file_names_import(async_client, sandbox):
     name = new_name()
     res = await upload(async_client, name, make_zip([("README.md", "r"), ("docs/Résumé draft.md", "x"), ("docs/日本語.txt", "y")]))
     assert res.status_code == 201, res.text
-    assert (workspace_of(sandbox, name) / "docs" / "Résumé draft.md").read_text(encoding="utf-8") == "x"
-    assert (workspace_of(sandbox, name) / "docs" / "日本語.txt").read_text(encoding="utf-8") == "y"
+    assert (workspace_of(sandbox, res.json()["id"]) / "docs" / "Résumé draft.md").read_text(encoding="utf-8") == "x"
+    assert (workspace_of(sandbox, res.json()["id"]) / "docs" / "日本語.txt").read_text(encoding="utf-8") == "y"
 
 
 async def test_empty_archive_behaves_as_before(async_client, sandbox):
     name = new_name()
     res = await upload(async_client, name, make_zip([]))
     assert res.status_code == 201, res.text
-    assert workspace_of(sandbox, name).is_dir()
+    assert workspace_of(sandbox, res.json()["id"]).is_dir()
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -537,10 +537,10 @@ async def test_unexpected_failure_after_extracting_is_a_generic_500_and_cleans_u
 
 
 async def test_existing_project_name_is_still_409_and_the_archive_is_not_touched(async_client, project, sandbox):
-    before = sorted(p.name for p in workspace_of(sandbox, project["name"]).iterdir())
+    before = sorted(p.name for p in workspace_of(sandbox, project["id"]).iterdir())
     res = await upload(async_client, project["name"], make_zip([("injected.py", "x")]))
     assert res.status_code == 409
-    assert sorted(p.name for p in workspace_of(sandbox, project["name"]).iterdir()) == before
+    assert sorted(p.name for p in workspace_of(sandbox, project["id"]).iterdir()) == before
 
 
 async def test_unsafe_project_name_is_still_rejected(async_client):

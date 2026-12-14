@@ -39,7 +39,7 @@ function AppContent() {
     setCreateOpen(false);
     setRefreshKey((k) => k + 1);
     addToast({
-      title: "Project ready",
+      title: "Workspace saved",
       message: `${created.name}: ${created.file_count} file${created.file_count === 1 ? "" : "s"} in the workspace folder.`,
       type: "success",
     });
@@ -50,6 +50,9 @@ function AppContent() {
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[#080c14] text-slate-100 overflow-hidden font-sans">
+      {process.env.NEXT_PUBLIC_PREVIEW_LABEL && <div className="bg-indigo-950 text-indigo-200 text-center text-xs py-1">
+        {process.env.NEXT_PUBLIC_PREVIEW_LABEL}
+      </div>}
       <Navbar currentView={view} onSwitchView={setView} projectLabel={projectLabel} />
 
       <main className="flex-1 min-h-0 overflow-hidden">

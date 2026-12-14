@@ -8,6 +8,7 @@ from app.database import get_db
 from app.models.project import Project
 from app.models import ProjectIndexState
 from app.services import index_state
+from app.services.workspace import workspace_status
 from app.services.indexer import (
     IndexingJobStatus,
     get_current_job_status,
@@ -30,6 +31,7 @@ class IndexJobResponse(BaseModel):
     started_at: Optional[str] = None
     completed_at: Optional[str] = None
     duration_seconds: Optional[float] = None
+    workspace_status: str = "available"
     freshness: str = "unindexed"
     generation: int = 0
     mutation_epoch: int = 0
@@ -68,7 +70,7 @@ class IndexJobResponse(BaseModel):
             files_unchanged=info.get("files_unchanged", job.files_unchanged),
             files_removed=info.get("files_removed", job.files_removed),
             chunks_created=info.get("chunks_created", job.chunks_created),
-            errors=job.errors,
+            errors=info.get("errors", []) if restored else job.errors,
             started_at=job.started_at,
             completed_at=state.completed_at.isoformat() if restored and state.completed_at else job.completed_at,
             duration_seconds=job.duration_seconds,
@@ -84,6 +86,8 @@ async def trigger_project_indexing(
 
     Returns 409 if an indexing job is already in progress for this project.
     """
+    if workspace_status(project.root_path) != "available":
+        raise HTTPException(409, "Project source is unavailable. Restore the source before indexing.")
     lock = await get_project_lock(project.id)
     if lock.locked():
         raise HTTPException(
@@ -110,6 +114,9 @@ async def get_project_indexing_status(
 ):
     """Return the status and metrics of the current or most recent indexing job."""
     job = get_current_job_status(project.id)
-    freshness = await index_state.check_freshness(project, db)
+    folder = workspace_status(project.root_path)
+    freshness = await index_state.check_freshness(project, db) if folder == "available" else folder
     state = await db.get(ProjectIndexState, project.id)
-    return IndexJobResponse.from_job_status(job, state, freshness)
+    result = IndexJobResponse.from_job_status(job, state, freshness)
+    result.workspace_status = folder
+    return result
