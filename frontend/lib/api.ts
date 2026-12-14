@@ -172,31 +172,35 @@ export interface GraphNode {
   label: string;
   path: string;
   type: string;
+  analyzed?: boolean;
 }
 
 export interface GraphLink {
   source: string;
   target: string;
   type: string;
+  kinds?: string[];
+  site_count?: number;
 }
 
 export interface ProjectGraphData {
-  meta?: { freshness: string; generation: number; inventory_only: boolean; truncated: boolean; unresolved_count: number };
+  meta?: { freshness: string; generation: number; inventory_only: boolean; truncated: boolean; unresolved_count: number;
+    total_nodes?: number; total_links?: number; inventory_truncated?: boolean };
   nodes: GraphNode[];
   links: GraphLink[];
   summary: string;
 }
 
-export async function reindexGraph(id: string) {
+export async function reindexGraph(id: string, signal?: AbortSignal) {
   const job = await call<{ freshness: string }>(
-    `${API_BASE_URL}/api/projects/${encodeURIComponent(id)}/index`, { method: "POST" }
+    `${API_BASE_URL}/api/projects/${encodeURIComponent(id)}/index`, { method: "POST", signal }
   );
   if (!job.ok) return { ok: false, status: job.status, message: job.message } as ApiResult<ProjectGraphData>;
-  return getProjectGraph(id);
+  return getProjectGraph(id, signal);
 }
 
-export const getProjectGraph = (nameOrId: string) =>
-  call<ProjectGraphData>(`${API_BASE_URL}/api/projects/${encodeURIComponent(nameOrId)}/graph`);
+export const getProjectGraph = (nameOrId: string, signal?: AbortSignal) =>
+  call<ProjectGraphData>(`${API_BASE_URL}/api/projects/${encodeURIComponent(nameOrId)}/graph`, { signal });
 
 /**
  * Create a new project.
