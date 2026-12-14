@@ -6,6 +6,15 @@ import { describe, expect, it } from "vitest";
 
 const read = (rel: string) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf-8");
 
+it("describes real indexed analysis separately from provider suggestions", () => {
+  const dashboard = read("components/DashboardView.tsx");
+  expect(dashboard).toContain("file dependency graph for an indexed project");
+  expect(dashboard).toContain("select a function for deterministic static impact analysis");
+  expect(dashboard).toContain("backend API exposes function-level dependencies");
+  expect(dashboard).toContain("Change suggestions require a configured provider and your consent");
+  expect(dashboard).not.toContain("only on the labelled sample");
+});
+
 const PANEL = read("chat/AICopilotPanel.tsx");
 const DIALOG = read("components/CreateProjectDialog.tsx");
 const PAGE = read("app/page.tsx");

@@ -1,6 +1,6 @@
 # Phase 2 test report · 14 December 2026
 
-Windows, local main at df700cf846cf2e1dd209f5648822c5094fafad83 plus the uncommitted M9 integration. The [Phase 1 baseline](PHASE_1_BASELINE.md) and [audit](PHASE_1_AUDIT.md) describe the earlier repository. The [handover](PHASE_2_HANDOVER.md) covers startup, recovery and next-phase interfaces.
+Windows, M9 checkpoint 178b669. The first results table describes the original M9 run. See the final sections for subsequent verification. The [Phase 1 baseline](PHASE_1_BASELINE.md) and [audit](PHASE_1_AUDIT.md) describe the earlier repository. The [handover](PHASE_2_HANDOVER.md) covers startup, recovery and next-phase interfaces.
 
 ## Results
 
@@ -109,9 +109,9 @@ An additional CLI rehearsal used scripts/backup.py restore with a new cli.db tar
 
 Neither the sample UI nor a mock response supplies real graph edges. The project's semantic and agent scaffolding is disconnected from the active lexical workflow by design. The sync retrieval API and project-aware path share scanning and scoring. Selection differs because indexed results need stronger identity, overlap and freshness checks. The chat and changes routes preserve consent, citations and explicit approvals. The graph and impact services share stored evidence but answer different traversal questions. No schema change was needed.
 
-## Protected originals and disposition
+## Protected originals during the M9 rehearsal
 
-Before and after hashes are identical.
+These hashes matched before and after rehearsal, prior to live migration.
 
 | Path | Hash |
 | --- | --- |
@@ -119,4 +119,22 @@ Before and after hashes are identical.
 | backend/stackpilot.db | SHA-256 0EA68E0F566EF9CD42E715A5481D784F650F6A00B0C272297C367698CB47F62F |
 | frontend/editor/MonacoSurface.tsx | Git blob 9c17abce47372fa8213b50672e696c793382898d |
 
-Ready with documented limitations. The developer database remains on 0004. No final migration, commit, push or external handover was authorized.
+## Approved local migration and live verification
+
+The verified backup preceded the live SQLite upgrade from 0004 to 0005. Integrity, foreign keys, existing rows and new schema definitions passed verification. All six original projects returned records, trees and readable files. Three reported unindexed and three needs_reindex. None was reindexed. The backup was verified again after the demo.
+
+The inert M9-Payments ZIP produced 7 file evidence rows, 17 symbols, 9 edges and 10 code chunks. The call-filtered impact API reported checkout and refund directly, place_order indirectly and adjust separately downstream. Indexed retrieval returned the complete process_payment definition at payments.py lines 4-5 with a verified citation. An edit made the index dirty, graph and impact returned 409, and disk retrieval found the new body. Browser reindexing advanced to generation 2 with stable IDs and removed the obsolete call. Restoring the original bytes and reindexing produced fresh generation 3.
+
+Headless Chrome exercised the dashboard, file graph, inspector, editor, reindex control, target selector, chat surface and empty modification preview. The favicon returned 404. Mock mode correctly blocked live model analysis with 503. An isolated fake verified targeted analysis. Live provider responses and populated approval controls remain unverified.
+
+## Final cleanup checks
+
+Standalone imports of dependency_context, impact and graph reproduced a cycle through eager API route registration. Loading the package router on access preserves the public export and lets services import schemas independently. The dashboard now describes indexed analysis and provider consent.
+
+With project execution and provider transmission disabled and LLM_PROVIDER=mock, the following focused selection passed 50 tests. Run from backend.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m pytest -q tests/test_service_imports.py tests/test_impact.py tests/test_impact_api.py tests/test_symbol_graph_api.py tests/test_indexed_retrieval.py tests/test_phase2_lifecycle.py
+```
+
+The release frontend was checked separately from the running build, using the tracked Monaco source and existing dependencies. With backend/app/api/files.py available for the language mapping test, `npm.cmd test` passed 397 tests across 10 files. `npm.cmd run typecheck -- --incremental false` and `npm.cmd run build` passed. The build generated four static pages. The browser session above preceded this wording change.

@@ -65,7 +65,7 @@ export function DashboardView({ onOpenProject, onNewProject, refreshKey }: Dashb
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">Projects</h1>
           <p className="text-xs sm:text-sm text-slate-400 mt-1" data-testid="dashboard-subtitle">
-            Prototype of a cross-layer dependency and change-impact tool. Your projects are listed from the backend; the dependency graph and impact analysis currently run only on the labelled sample scenario.
+            Explore the file dependency graph for an indexed project or select a function for deterministic static impact analysis. The backend API exposes function-level dependencies. Change suggestions require a configured provider and your consent.
           </p>
         </div>
         <button

@@ -4,7 +4,9 @@
 
 ## Release state
 
-The original [audit](PHASE_1_AUDIT.md) and [baseline](PHASE_1_BASELINE.md) establish the starting point. Phase 2 connects Tree-sitter, incremental SQL indexing, dependency APIs, grounded lexical retrieval and bounded potential impact to real project workflows. Static analysis is local. Chat and guided changes require provider configuration and consent. Review the [test report](PHASE_2_TEST_REPORT.md) before migration. The real developer database is still at 0004. Explicit approval is pending for migration and final Git operations.
+The original [audit](PHASE_1_AUDIT.md) and [baseline](PHASE_1_BASELINE.md) establish the starting point. Phase 2 connects Tree-sitter, incremental SQL indexing, dependency APIs, grounded lexical retrieval and bounded potential impact to real project workflows. Static analysis is local. Chat and guided changes require provider configuration and consent. Review the [test report](PHASE_2_TEST_REPORT.md) before migration. The developer database was backed up and migrated to 0005. Git excludes that database, the private backup and local workspaces. Use your own database.
+
+Phase 1 established project import, file editing, project chat with citations and approval-based changes. Start with api/routes.py, services/indexer.py, services/grounding.py and services/impact.py under backend/app, then inspect frontend/components/RealProjectGraph.tsx and RealImpactView.tsx. The browser exposes a file graph and a function selector. Use the API for symbol neighborhoods.
 
 | Milestone | Integration evidence | Checkpoint |
 | --- | --- | --- |
@@ -17,7 +19,7 @@ The original [audit](PHASE_1_AUDIT.md) and [baseline](PHASE_1_BASELINE.md) estab
 | M6 graph | File, symbol and local API projections | 200d06d |
 | M7 retrieval | Project chat, analysis, create and large edit context | 200d06d |
 | M8 impact | Offline reverse dependencies and targeted changes | df700cf |
-| M9 integration | Reindex UI, graph safeguards, lifecycle, migration rehearsal and handover | Working tree pending review |
+| M9 integration | Reindex UI, graph safeguards, lifecycle, migration rehearsal and handover | 178b669 |
 
 ## Architecture and ownership
 
@@ -59,9 +61,17 @@ npm.cmd ci
 Set-Location ..
 ```
 
-An empty database is initialized at head during startup. Startup refuses an existing database behind head. For this machine follow the approval-gated procedure below first. Bind only to loopback. No authentication is provided.
+An empty database is initialized at head during startup. Startup refuses an existing database behind head. For an existing 0004 SQLite database, use the migration runbook below before startup. Skip migration for a fresh install or verified 0005 database. Bind only to loopback. No authentication is provided.
 
-## Developer migration runbook — pending separate approval
+For a fresh install, set the following process variables in both terminals and follow step 3 below from the repository root. Use the backend virtual environment created above.
+
+```powershell
+$env:ALLOW_RUNNING_PROJECT_CODE='false'
+$env:ALLOW_SENDING_CODE_TO_PROVIDER='false'
+$env:LLM_PROVIDER='mock'
+```
+
+## Developer migration runbook — existing SQLite 0004 only
 
 **Stop every backend worker and reloader, frontend, project runner, editor save and other DB writer.** Finish or discard pending proposals first. Keep writers stopped through verification. The backup utility defaults to backend/stackpilot.db and backend/workspaces and copies existing root .env and .env.example files into its secrets folder. Use an access-controlled folder outside the repository. Never send that folder to a teammate or commit it. The rehearsal omitted env_files explicitly. No secrets are needed for the offline checks.
 
@@ -121,7 +131,7 @@ Pop-Location
 
 ### 3. Start and rebuild
 
-From backend in the same environment run `.\.venv\Scripts\python.exe -B -m uvicorn app.main:app --host 127.0.0.1 --port 8000`. In another terminal from frontend run `npm.cmd run build` then `npm.cmd start`. Confirm /health, /api/health and /openapi.json. The migration creates derived tables without backfilling projects. Reindex each intended project via Dependency Graph → Reindex project or the following PowerShell commands. Check unresolved and excluded counts. Investigate any nonfresh project before relying on the graph.
+In the backend directory run `.\.venv\Scripts\python.exe -B -m uvicorn app.main:app --host 127.0.0.1 --port 8000`. In another terminal from frontend run `npm.cmd run build` then `npm.cmd start`. Confirm /health, /api/health and /openapi.json. The migration creates derived tables without backfilling projects. Reindex only your own or explicitly approved projects via Dependency Graph → Reindex project or the following PowerShell commands. Check unresolved and excluded counts. Investigate any nonfresh project before relying on the graph.
 
 ```powershell
 $base = 'http://127.0.0.1:8000/api/projects'
@@ -182,4 +192,14 @@ Use changes.analyze and changes.propose to prepare suggestions. Preserve explici
 
 ## Acceptance and next action
 
-The [verification report](PHASE_2_TEST_REPORT.md) includes executable test commands, exclusions, limitations and migration evidence. Final local checks passed 1,457 backend tests and 396 frontend tests, TypeScript and production build. Three symlink tests skipped, 19 cases excluded by safety policy. The inert handover fixture is backend/tests/test_phase2_lifecycle.py. Run it before changing rankers or change tools. Obtain separate approval for the release commit, live migration and any push. Keep the pre-existing Monaco edit outside the commit and never include workspace archives or databases.
+The [verification report](PHASE_2_TEST_REPORT.md) includes executable test commands, exclusions, limitations and migration evidence. The original M9 suite and the focused release checks are reported separately.
+
+### Reproduce the inert fixture
+
+From backend with the safety settings above, run the command below. The test imports temporary ZIP workspaces, exercises static analysis and uses a local fake for provider responses. It leaves the developer database alone.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m pytest -q tests/test_phase2_lifecycle.py
+```
+
+For a persistent UI demo, copy the six source strings from the test's `sources` dictionary into files with the matching names. Zip those files at the archive root, upload through New Project and choose Dependency Graph then Reindex project. Confirm fresh status, open Impact Analysis, load symbols and select billing.py / calculate_charge. Expect checkout as a direct caller, submit_order as an indirect caller and adjust as an outgoing dependency. The local M9-Payments project used different names and stays on the original machine.
