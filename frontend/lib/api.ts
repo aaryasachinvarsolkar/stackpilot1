@@ -156,6 +156,26 @@ export const createProject = (payload: { name: string; description?: string; tem
     body: JSON.stringify({ ...payload, source_type: "blank" }),
   });
 
+export interface IndexStatus {
+  project_id: string;
+  freshness: string;
+  generation?: number;
+  files_scanned?: number;
+  files_indexed?: number;
+  errors: string[];
+}
+
+export const fetchIndexStatus = (id: string, signal: AbortSignal) =>
+  call<IndexStatus>(`${API_BASE_URL}/api/projects/${encodeURIComponent(id)}/index/status`, { signal });
+
+export const triggerProjectIndex = (id: string, signal?: AbortSignal) =>
+  call<IndexStatus>(`${API_BASE_URL}/api/projects/${encodeURIComponent(id)}/index`, { method: "POST", signal });
+
+export const restoreProjectSource = (id: string, body: FormData) =>
+  call<ProjectApiItem>(`${API_BASE_URL}/api/projects/${encodeURIComponent(id)}/restore-source`, {
+    method: "POST", body,
+  });
+
 // Upload completion marks the transition to server validation and preparation.
 // The extraction endpoint does not expose finer-grained progress.
 export function uploadProjectZip(body: FormData, uploaded?: () => void): Promise<ApiResult<ProjectApiItem>> {

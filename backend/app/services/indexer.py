@@ -291,7 +291,7 @@ async def persist_files(db, pid, snapshot, job):
         if pf and reusable(pf, row, chunks[pf.id], raw, digest):
             job.files_unchanged += 1
             continue
-        extracted = extract_file(pid, path, raw, digest)
+        extracted = await asyncio.to_thread(extract_file, pid, path, raw, digest)
         if extracted is None:
             job.errors.append(f"syntax_error: {path}")
             job.files_failed += 1
@@ -360,7 +360,8 @@ async def publish_graph(db, pid, root, epoch, snapshot, removed, job):
     ).values(
         status="fresh", completed_at=now, manifest_sha256=snapshot.manifest,
         parser_version=index_state.PARSER_VERSION, resolver_version=index_state.RESOLVER_VERSION,
-        diagnostics={"scan_complete": True, "excluded_count": snapshot.excluded,
+        diagnostics={**(await db.get(ProjectIndexState, pid)).diagnostics,
+                     "scan_complete": True, "excluded_count": snapshot.excluded,
                      "files_scanned": job.files_scanned, "files_indexed": job.files_indexed,
                      "files_unchanged": job.files_unchanged, "files_removed": len(removed),
                      "chunks_created": job.chunks_created,
@@ -379,7 +380,8 @@ async def mark_failed(db, pid, job, status):
     state = await index_state.state_for_write(db, pid)
     if state.status == "building":
         state.status = status
-        state.diagnostics = {"reason_counts": dict(Counter(e.split(":")[0] for e in job.errors)),
+        state.diagnostics = {"errors": job.errors[:25], "files_scanned": job.files_scanned,
+                             "reason_counts": dict(Counter(e.split(":")[0] for e in job.errors)),
                              "files_failed": job.files_failed, "excluded_count": job.excluded_count}
         await db.commit()
 
@@ -396,7 +398,9 @@ async def index_project_workspace(project: Project, db: AsyncSession) -> Indexin
         try:
             state = await index_state.state_for_write(db, pid)
             epoch = state.mutation_epoch
-            state.status, state.diagnostics = "building", {}
+            recovery = {k: v for k, v in (state.diagnostics or {}).items()
+                        if k in {"startup_recovery_attempts", "recovery"}}
+            state.status, state.diagnostics = "building", recovery
             await db.execute(update(Project).where(Project.id == pid).values(is_indexed=False))
             await db.commit()
             snapshot = await asyncio.to_thread(read_snapshot, root)

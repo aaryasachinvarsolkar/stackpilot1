@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import tempfile
 from pathlib import Path
 import logging
@@ -20,9 +21,10 @@ from app.api.impact_schemas import ImpactResult, Kind
 from app.services.impact import impact_for_project, KINDS
 from app.services.graph import get_graph
 from app.database import get_db
-from app.models.project import Project
+from app.models.project import Project, ProjectFile
 from app.models.symbol_graph import ProjectIndexState
-from app.services.index_state import known_status
+from app.services import initial_index
+from app.services.index_state import known_status, get_project_lock, state_for_write
 from app.config import settings
 from app.services.workspace import (
     ArchiveError,
@@ -30,7 +32,7 @@ from app.services.workspace import (
     GitUrlError,
     UnsafePathError,
     count_workspace_files,
-    project_dir_for, workspaces_root, workspace_status,
+    project_dir_for, workspaces_root, workspace_status, resolve_in_project,
     validate_project_name,
     detect_project_languages,
     extract_zip_archive,
@@ -361,10 +363,20 @@ def _prepare(stage, archive, template):
     return detect_project_languages(stage)
 
 
-async def _publish(db, name, origin, description, *, archive=None, template=None):
-    """Only a fully prepared directory can become visible to the project."""
-    await _check_name(db, name)
-    pid = str(uuid.uuid4())
+def _verify_restore(stage, known):
+    if not count_workspace_files(stage):
+        raise HTTPException(422, "Restore requires a non-empty source archive.")
+    for path, digest in known:
+        candidate = resolve_in_project(stage, path)
+        if not candidate.is_file() or hashlib.sha256(candidate.read_bytes()).hexdigest() != digest:
+            raise HTTPException(409, "Archive does not match the previously indexed source files.")
+
+
+async def _publish(db, name, origin, description, *, archive=None, template=None, restore=None):
+    """Only a fully prepared directory can become visible to the project and index queue."""
+    if restore is None:
+        await _check_name(db, name)
+    pid = restore.id if restore else str(uuid.uuid4())
     published = False
     try:
         root = workspaces_root()
@@ -374,8 +386,15 @@ async def _publish(db, name, origin, description, *, archive=None, template=None
         dest = project_dir_for(pid)
         with tempfile.TemporaryDirectory(dir=root, prefix=".staging-") as temp:
             stage = Path(temp) / "source"
+            known = []
+            if restore:
+                known = (await db.execute(select(ProjectFile.file_path, ProjectFile.file_hash).where(
+                    ProjectFile.project_id == pid, ProjectFile.file_hash.is_not(None)))).all()
+
             def prepare():
                 languages = _prepare(stage, archive, template)
+                if restore:
+                    _verify_restore(stage, known)
                 return languages, count_workspace_files(stage) or 0
 
             task = asyncio.create_task(asyncio.to_thread(prepare))
@@ -384,16 +403,22 @@ async def _publish(db, name, origin, description, *, archive=None, template=None
             except asyncio.CancelledError:
                 await task  # Do not clean a staging area while extraction is still writing.
                 raise
+            if restore and workspace_status(restore.root_path) != "missing":
+                raise HTTPException(409, "Source is already present or inaccessible.")
             if os.path.lexists(dest):
                 raise HTTPException(409, "Destination already exists. No source was overwritten.")
             stage.rename(dest)
             published = True
-            project = Project(id=pid, name=name, description=description, origin=origin)
+            project = restore or Project(id=pid, name=name, description=description, origin=origin)
             project.root_path = str(dest)
             project.languages, project.file_count, project.is_indexed = languages, count, False
             db.add(project)
             await db.flush()
-            result = to_response(project)
+            state = await state_for_write(db, pid)
+            if restore:
+                state.mutation_epoch += 1
+            state.status, state.diagnostics = "queued", {}
+            result = to_response(project, state)
             if not result.workspace_exists:
                 raise HTTPException(503, "Published workspace is unavailable. Import was not completed.")
             await db.commit()
@@ -411,7 +436,22 @@ async def _publish(db, name, origin, description, *, archive=None, template=None
             raise
         logger.exception("Workspace publication failed for %s", name)
         raise HTTPException(500, _IMPORT_FAILED) from exc
+    initial_index.notify()
     return result
+
+
+@router.post("/{project_id}/restore-source", response_model=ProjectResponse)
+async def restore_source(file: UploadFile = File(...), confirm_name: str = Form(...),
+                         project: Project = Depends(get_project_or_404), db: AsyncSession = Depends(get_db)):
+    """A user-confirmed managed ZIP copy, never an arbitrary server-side folder link."""
+    if confirm_name != project.name:
+        raise HTTPException(422, "Type the exact project name to confirm the source.")
+    archive = await _read_upload_limited(file)
+    async with await get_project_lock(project.id):
+        await db.refresh(project)
+        if workspace_status(project.root_path) != "missing":
+            raise HTTPException(409, "Only missing project sources can be restored.")
+        return await _publish(db, project.name, project.origin, project.description, archive=archive, restore=project)
 
 
 @router.post("/upload", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)

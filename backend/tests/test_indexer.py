@@ -284,7 +284,7 @@ async def test_indexing_status_endpoint(async_client: AsyncClient, multi_lang_pr
     # Before index
     s0 = await async_client.get(f"/api/projects/{proj_id}/index/status")
     assert s0.status_code == 200
-    assert s0.json()["status"] in ("idle", "completed")
+    assert s0.json()["status"] == "queued"
 
     # Run index
     await async_client.post(f"/api/projects/{proj_id}/index")

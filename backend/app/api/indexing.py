@@ -50,7 +50,7 @@ class IndexJobResponse(BaseModel):
         restored = job.status == "idle" and state is not None
         persisted_status = {
             "fresh": "completed", "incomplete": "completed_with_errors",
-            "building": "running", "failed": "failed",
+            "queued": "queued", "building": "running", "failed": "failed",
         }
         return cls(
             freshness=freshness,
@@ -96,6 +96,10 @@ async def trigger_project_indexing(
         )
 
     try:
+        state = await db.get(ProjectIndexState, project.id)
+        if state:
+            state.diagnostics = {k: v for k, v in (state.diagnostics or {}).items()
+                                 if k not in {"startup_recovery_attempts", "recovery"}}
         job = await index_project_workspace(project, db)
     except RuntimeError as r_exc:
         raise HTTPException(
@@ -119,4 +123,10 @@ async def get_project_indexing_status(
     state = await db.get(ProjectIndexState, project.id)
     result = IndexJobResponse.from_job_status(job, state, freshness)
     result.workspace_status = folder
+    if state and state.status == "building" and freshness == "incomplete":
+        result.errors = ["Indexing interrupted. Reindex to retry."]
+    if state and state.diagnostics.get("recovery") == "startup_retry_limit_reached":
+        result.errors = state.diagnostics.get("errors", result.errors)
+    if freshness == "queued":
+        result.status, result.errors = "queued", []
     return result

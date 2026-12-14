@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import select
 
 from app.database import AsyncSessionLocal
-from app.models import CodeChunk, Embedding, FileEvidence, Project, ProjectFile
+from app.models import CodeChunk, Embedding, FileEvidence, Project, ProjectFile, ProjectIndexState
 from app.services import changes, index_state, indexer
 
 
@@ -137,6 +137,8 @@ async def test_cap_and_inaccessible_scan(async_client, project, source, monkeypa
 async def test_legacy_and_external_same_size(async_client, project, source):
     async with AsyncSessionLocal() as db:
         p = await db.get(Project, project["id"])
+        # Simulate an old project that predates the durable import queue.
+        await db.delete(await db.get(ProjectIndexState, project["id"]))
         p.is_indexed = True
         await db.commit()
     assert (await status(async_client, project))["freshness"] == "needs_reindex"

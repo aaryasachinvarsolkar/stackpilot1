@@ -43,7 +43,7 @@ function AppContent() {
       message: `${created.name}: ${created.file_count} file${created.file_count === 1 ? "" : "s"} in the workspace folder.`,
       type: "success",
     });
-    openProject({ kind: "real", name: created.name });
+    openProject({ kind: "real", name: created.name, imported: true });
   };
 
   const projectLabel = project ? (project.kind === "sample" ? SAMPLE_PROJECT.title : project.name) : "";

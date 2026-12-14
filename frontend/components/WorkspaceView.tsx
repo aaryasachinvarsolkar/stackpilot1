@@ -26,6 +26,7 @@ import {
   type FileContentData,
   type ProjectApiItem,
   type TreeNode,
+  triggerProjectIndex,
 } from "@/lib/api";
 import {
   afterEdit,
@@ -58,9 +59,10 @@ import { RealImpactView } from "@/components/RealImpactView";
 import { LivePreview } from "@/components/LivePreview";
 import { RealPreviewView } from "@/components/RealPreviewView";
 import { RestoreSource } from "./RestoreSource";
+import { indexLabel, pendingIndex, useIndexStatus } from "@/lib/indexStatus";
 import { useChangeFlow } from "@/lib/useChangeFlow";
 
-export type ProjectRef = { kind: "real"; name: string } | { kind: "sample" };
+export type ProjectRef = { kind: "real"; name: string; imported?: boolean } | { kind: "sample" };
 type Tab = "run" | "code" | "graph" | "impact" | "preview";
 
 interface TNode {
@@ -116,7 +118,7 @@ type Notice = { tone: "info" | "error"; text: string };
 
 export function WorkspaceView({ project, onBack, onOpenSample, onDirtyChange }: WorkspaceViewProps) {
   const isSample = project.kind === "sample";
-  const [tab, setTab] = useState<Tab>("code");
+  const [tab, setTab] = useState<Tab>(project.kind === "real" && project.imported ? "graph" : "code");
   // Counts saves, applied changes and undos, so the live preview knows when to load the page again.
   const [changeCount, setChangeCount] = useState(0);
   const [scenarioSelected, setScenarioSelected] = useState(false);
@@ -148,15 +150,37 @@ export function WorkspaceView({ project, onBack, onOpenSample, onDirtyChange }: 
   const name = project.kind === "real" ? project.name : SAMPLE_PROJECT.name;
 
   const [reload, setReload] = useState(0);
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState("");
   const info = !isSample && meta.status === "ok" && meta.data.name === name ? meta.data : undefined;
-  const unavailable = !info?.workspace_exists;
+  const { job, refresh } = useIndexStatus(info?.id, changeCount + reload, tab);
+  const freshness = job?.freshness ?? info?.index_status;
+  const unavailable = freshness === "missing" || freshness === "inaccessible" || !info?.workspace_exists;
+  const waiting = pendingIndex(freshness);
+  const retryable = !!info?.workspace_exists && !unavailable && !waiting &&
+    ["failed", "incomplete", "dirty", "needs_reindex", "unindexed"].includes(freshness || "");
+
+  async function retryIndexing() {
+    if (!info || retrying || unavailable || waiting) return;
+    setRetrying(true);
+    setRetryError("");
+    try {
+      const result = await triggerProjectIndex(info.id);
+      if (!result.ok) setRetryError(result.message || "Indexing retry failed.");
+      refresh();
+    } catch (error) {
+      setRetryError(error instanceof Error ? error.message : "Indexing retry failed.");
+    } finally {
+      setRetrying(false);
+    }
+  }
 
   // Reset when another project is opened
   useEffect(() => {
     sessionRef.current += 1;
     openFilesRef.current = [];
     saveStatesRef.current = {};
-    setTab("code");
+    setTab(project.kind === "real" && project.imported ? "graph" : "code");
     setScenarioSelected(false);
     setSelectedPath(null);
     setCollapsed(new Set());
@@ -420,6 +444,11 @@ export function WorkspaceView({ project, onBack, onOpenSample, onDirtyChange }: 
               <>
                 {unavailable ? <Chip tone="amber">Source unavailable</Chip> : <>
                   <Chip tone="slate">{meta.data.file_count} files</Chip>
+                  <Chip tone={freshness === "fresh" && job ? "emerald" : waiting ? "violet" : "amber"}>
+                    {waiting && <span className="animate-pulse">&#9679; </span>}
+                    {indexLabel(!job && freshness === "fresh" ? undefined : freshness)}
+                    {job?.generation ? " · generation " + job.generation : ""}
+                  </Chip>
                 </>}
               </>
             ) : meta.status === "loading" ? (
@@ -447,8 +476,18 @@ export function WorkspaceView({ project, onBack, onOpenSample, onDirtyChange }: 
       </div>
 
       {info && unavailable ? <RestoreSource key={info.id} project={info}
-        inaccessible={info.workspace_status === "inaccessible"}
+        inaccessible={freshness === "inaccessible" || info.workspace_status === "inaccessible"}
         reload={() => setReload(n => n + 1)}/> : <>
+      {info && job?.errors.length ? <div role="alert" className="px-4 py-2 text-xs text-amber-300">
+        {job.errors.slice(0,3).join(" / ")} {job.errors.length > 3 && "Additional errors in index status."}
+      </div> : null}
+      {retryable && <div className="px-4 py-2 text-xs text-amber-200" data-testid="index-retry">
+        <p>{job?.errors[0] || (freshness === "incomplete" ? "Indexing completed with errors." : "The project index needs attention.")}</p>
+        <button type="button" onClick={() => void retryIndexing()} disabled={retrying}
+          className="mt-2 rounded bg-indigo-600 px-3 py-1.5 text-white disabled:opacity-50"
+          data-testid="retry-indexing">{retrying ? "Retrying indexing..." : "Retry Indexing"}</button>
+        {retryError && <p role="alert">{retryError}</p>}
+      </div>}
       {/* tabs */}
       <div className="shrink-0 px-3 border-b border-slate-800 flex items-center justify-between" role="tablist" data-testid="workspace-tabs">
         <div className="flex items-center gap-1">
@@ -559,15 +598,26 @@ export function WorkspaceView({ project, onBack, onOpenSample, onDirtyChange }: 
           </div>
         )}
 
-        {tab === "graph" && (isSample || info) && (
+        {waiting && (tab === "graph" || tab === "impact") && (
+          <div role="status" className="flex flex-col gap-3 items-center justify-center w-full text-slate-300 text-sm">
+            <div className="animate-spin h-6 w-6 border-2 rounded-full border-indigo-400 border-t-transparent"/>
+            <strong>{indexLabel(freshness)}</strong>
+            Graph and impact analysis will load when the index is ready.
+            {job?.files_scanned ? <span>{job.files_indexed} of {job.files_scanned} files indexed</span> : null}
+            <button className="text-indigo-300" onClick={() => setTab("code")}>Open code while indexing</button>
+          </div>
+        )}
+        {tab === "graph" && !waiting && (isSample || info) && (
           <div className="h-full w-full flex min-h-0 overflow-hidden">
             <div className="flex-1 min-w-0 flex flex-col min-h-0">
               {isSample ? (
                 <LayerGraph showScenario={scenarioSelected} />
               ) : (
                 <RealProjectGraph
+                  key={info?.id + "-" + freshness + "-" + job?.generation}
                   projectId={info?.id ?? name}
                   fileCount={info?.file_count}
+                  onRefresh={refresh}
                   onSelectFile={(p) => {
                     selectFile(p);
                     setTab("code");
@@ -593,7 +643,7 @@ export function WorkspaceView({ project, onBack, onOpenSample, onDirtyChange }: 
             <div className="h-full flex items-center justify-center text-xs text-slate-400" data-testid="live-waiting">Loading the project...</div>
           )
         )}
-        {tab === "impact" && (
+        {tab === "impact" && !waiting && (
           isSample ? (
             <ImpactAnalysis selected={scenarioSelected} onSelect={setScenarioSelected} onShowGraph={() => setTab("graph")} onShowPreview={() => setTab("preview")} />
           ) : (

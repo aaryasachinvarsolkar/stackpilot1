@@ -9,7 +9,7 @@ from starlette.responses import JSONResponse
 from app.config import settings
 from app.api.routes import router as api_router
 from app.api.run import ProxyPreflightMiddleware
-from app.services import runner
+from app.services import runner, initial_index
 from app.database import engine
 from app.database.migrations import ensure_database_ready
 
@@ -31,7 +31,8 @@ async def lifespan(app: FastAPI):
         logger.warning("Stopped %d project server(s) left running by an earlier backend.", len(reaped))
     await ensure_database_ready(engine)
     logger.info(f"Database ready. Environment: {settings.ENVIRONMENT}")
-    yield
+    async with initial_index.worker():
+        yield
     logger.info("Shutting down STACKPILOT Backend Service...")
     await runner.stop_all()  # never leave a project's process running after the backend is gone
     await engine.dispose()
@@ -62,7 +63,9 @@ class UploadSizeLimitMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope["method"] != "POST" or scope["path"] != UPLOAD_PATH:
+        if scope["type"] != "http" or scope["method"] != "POST" or not (
+            scope["path"].rstrip("/") == UPLOAD_PATH or scope["path"].rstrip("/").endswith("/restore-source")
+        ):
             await self.app(scope, receive, send)
             return
         limit = settings.MAX_UPLOAD_BYTES + _MULTIPART_OVERHEAD

@@ -31,7 +31,10 @@ async def state_for_write(db, project_id):
 async def invalidate_project_index(db, project_id):
     """Caller holds the project lock. Fail closed before any filesystem writes."""
     state = await state_for_write(db, project_id)
-    state.status = "dirty"
+    # A pending import has no usable index yet. Keep its durable queue entry
+    # so an edit before the worker acquires the lock is included in generation 1.
+    if state.status != "queued":
+        state.status = "dirty"
     state.mutation_epoch += 1
     await db.execute(update(Project).where(Project.id == project_id).values(is_indexed=False))
     await db.commit()
