@@ -6,6 +6,7 @@ import logging
 import os
 import shutil
 import uuid
+from urllib.parse import quote
 from typing import List, Literal, Optional
 
 import httpx
@@ -306,7 +307,7 @@ async def delete_project(project: Project = Depends(get_project_or_404), db: Asy
 class GitImportRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     git_url: str = Field(..., min_length=3)
-    branch: Optional[str] = "main"
+    branch: Optional[str] = Field(None, max_length=255)
     description: Optional[str] = ""
 
     @field_validator("name")
@@ -316,6 +317,18 @@ class GitImportRequest(BaseModel):
             return validate_project_name(v)
         except ValueError as exc:
             raise ValueError(str(exc)) from exc
+
+    @field_validator("branch")
+    @classmethod
+    def normalize_branch(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            return None
+        if any(ord(character) < 32 or ord(character) == 127 for character in value):
+            raise ValueError("Branch names cannot contain control characters.")
+        return value
 
 
 _READ_CHUNK = 1024 * 1024
@@ -489,40 +502,95 @@ async def import_git_project(
         owner, repo = parse_github_url(payload.git_url)
     except GitUrlError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
-    branch = payload.branch or "main"
-
-    # Try downloading the repository zip archive (at most MAX_UPLOAD_BYTES, counted on the bytes actually received)
-    zip_bytes = None
+    metadata_url = f"https://api.github.com/repos/{owner}/{repo}"
     async with httpx.AsyncClient(follow_redirects=True, timeout=60.0) as client:
-        for b in [branch, "master", "main"]:
-            archive_url = f"https://github.com/{owner}/{repo}/archive/refs/heads/{b}.zip"
-            try:
-                async with client.stream("GET", archive_url) as r:
-                    if r.status_code != 200:
-                        continue
-                    declared = r.headers.get("content-length", "")
-                    if declared.isdigit() and int(declared) > settings.MAX_UPLOAD_BYTES:
-                        raise _too_large("repository archive")
-                    chunks: list[bytes] = []
-                    total = 0
-                    async for chunk in r.aiter_bytes():
-                        total += len(chunk)
-                        if total > settings.MAX_UPLOAD_BYTES:
-                            raise _too_large("repository archive")
-                        chunks.append(chunk)
-                    if total > 100:
-                        zip_bytes = b"".join(chunks)
-                        break
-            except HTTPException:
-                raise
-            except Exception as e:
-                logger.debug(f"Failed fetching {archive_url}: {e}")
+        try:
+            metadata_response = await client.get(metadata_url, headers={"Accept": "application/vnd.github+json"})
+        except httpx.TimeoutException as exc:
+            raise HTTPException(status.HTTP_504_GATEWAY_TIMEOUT,
+                                "Timed out while checking the GitHub repository. Try again.") from exc
+        except httpx.RequestError as exc:
+            logger.warning("GitHub repository lookup failed for %s/%s (%s)", owner, repo, type(exc).__name__)
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY,
+                                "Could not reach GitHub to check the repository. Check network access and try again.") from exc
 
-    if not zip_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Could not download repository archive from GitHub ({owner}/{repo}). Verify it is a public repository.",
-        )
+        if metadata_response.status_code == 404:
+            raise HTTPException(status.HTTP_404_NOT_FOUND,
+                                "GitHub repository was not found or is inaccessible. Private repositories require authentication.")
+        if metadata_response.status_code in (403, 429):
+            limited = metadata_response.status_code == 429 or metadata_response.headers.get("x-ratelimit-remaining") == "0"
+            if limited:
+                raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
+                                    "GitHub rate limit reached. Wait before importing another repository.")
+            raise HTTPException(status.HTTP_403_FORBIDDEN,
+                                "GitHub denied access to this repository. It may be private or temporarily restricted.")
+        if metadata_response.status_code in (401,):
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED,
+                                "This repository requires GitHub authentication, which is not configured.")
+        if metadata_response.status_code != 200:
+            logger.warning("GitHub repository lookup returned HTTP %s for %s/%s",
+                           metadata_response.status_code, owner, repo)
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY,
+                                "GitHub could not provide repository details. Try again later.")
+        try:
+            metadata = metadata_response.json()
+        except (ValueError, AttributeError) as exc:
+            logger.warning("GitHub returned invalid repository metadata for %s/%s", owner, repo)
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY,
+                                "GitHub returned invalid repository details. Try again later.") from exc
+        default_branch = metadata.get("default_branch") if isinstance(metadata, dict) else None
+        if not isinstance(default_branch, str) or not default_branch.strip():
+            logger.warning("GitHub repository metadata omitted default_branch for %s/%s", owner, repo)
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY,
+                                "GitHub did not provide the repository's default branch.")
+        branch = payload.branch or default_branch.strip()
+        encoded_branch = quote(branch, safe="/-._~")
+        archive_url = f"https://github.com/{owner}/{repo}/archive/refs/heads/{encoded_branch}.zip"
+        zip_bytes = None
+        try:
+            async with client.stream("GET", archive_url) as response:
+                if response.status_code == 404:
+                    raise HTTPException(status.HTTP_404_NOT_FOUND,
+                                        f"Branch '{branch}' was not found in {owner}/{repo}.")
+                if response.status_code in (403, 429):
+                    limited = response.status_code == 429 or response.headers.get("x-ratelimit-remaining") == "0"
+                    if limited:
+                        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
+                                            "GitHub rate limit reached while downloading the repository. Wait and retry.")
+                    raise HTTPException(status.HTTP_403_FORBIDDEN,
+                                        "GitHub denied access to the repository archive. Check repository access and try again.")
+                if response.status_code == 401:
+                    raise HTTPException(status.HTTP_401_UNAUTHORIZED,
+                                        "This repository archive requires GitHub authentication, which is not configured.")
+                if response.status_code != 200:
+                    logger.warning("GitHub archive returned HTTP %s for %s/%s branch %s",
+                                   response.status_code, owner, repo, branch)
+                    raise HTTPException(status.HTTP_502_BAD_GATEWAY,
+                                        "GitHub could not provide this branch archive. Try again later.")
+                declared = response.headers.get("content-length", "")
+                if declared.isdigit() and int(declared) > settings.MAX_UPLOAD_BYTES:
+                    raise _too_large("repository archive")
+                chunks: list[bytes] = []
+                total = 0
+                async for chunk in response.aiter_bytes():
+                    total += len(chunk)
+                    if total > settings.MAX_UPLOAD_BYTES:
+                        raise _too_large("repository archive")
+                    chunks.append(chunk)
+                if total <= 100:
+                    raise HTTPException(status.HTTP_502_BAD_GATEWAY,
+                                        "GitHub returned an empty or invalid repository archive.")
+                zip_bytes = b"".join(chunks)
+        except HTTPException:
+            raise
+        except httpx.TimeoutException as exc:
+            raise HTTPException(status.HTTP_504_GATEWAY_TIMEOUT,
+                                "Timed out while downloading the GitHub archive. Try again.") from exc
+        except httpx.RequestError as exc:
+            logger.warning("GitHub archive download failed for %s/%s branch %s (%s)",
+                           owner, repo, branch, type(exc).__name__)
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY,
+                                "Could not download the GitHub archive. Check network access and try again.") from exc
 
     return await _publish(db, clean_name, "git", payload.description or f"Imported from GitHub: {owner}/{repo}",
                           archive=zip_bytes)

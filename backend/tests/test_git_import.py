@@ -10,6 +10,7 @@ import zipfile
 from types import SimpleNamespace
 
 import pytest
+import httpx
 
 from app.api import projects as projects_api
 from app.config import settings
@@ -46,11 +47,15 @@ def good_archive() -> bytes:
 
 
 class FakeResponse:
-    def __init__(self, status=200, chunks=(), headers=None):
+    def __init__(self, status=200, chunks=(), headers=None, payload=None):
         self.status_code = status
         self.headers = headers or {}
         self._chunks = list(chunks)
+        self._payload = payload
         self.consumed = 0
+
+    def json(self):
+        return self._payload
 
     async def __aenter__(self):
         return self
@@ -64,8 +69,8 @@ class FakeResponse:
             yield chunk
 
 
-def install_fake(monkeypatch, routes, raises=None):
-    """routes: {url: FakeResponse}; any other URL answers 404. Returns the list of requested URLs."""
+def install_fake(monkeypatch, routes, raises=None, default_branch="main", metadata_status=200, metadata_headers=None):
+    """Fake the GitHub metadata and archive requests; return the requested URLs."""
     requested: list[str] = []
 
     class FakeClient:
@@ -78,6 +83,13 @@ def install_fake(monkeypatch, routes, raises=None):
         async def __aexit__(self, *exc):
             return False
 
+        async def get(self, url, **kwargs):
+            requested.append(url)
+            if raises is not None:
+                raise raises
+            return FakeResponse(metadata_status, headers=metadata_headers,
+                                payload={"default_branch": default_branch} if metadata_status == 200 else None)
+
         def stream(self, method, url):
             requested.append(url)
             if raises is not None:
@@ -85,7 +97,11 @@ def install_fake(monkeypatch, routes, raises=None):
             assert method == "GET"
             return routes.get(url) or FakeResponse(404)
 
-    monkeypatch.setattr(projects_api, "httpx", SimpleNamespace(AsyncClient=FakeClient))
+    monkeypatch.setattr(projects_api, "httpx", SimpleNamespace(
+        AsyncClient=FakeClient,
+        TimeoutException=httpx.TimeoutException,
+        RequestError=httpx.RequestError,
+    ))
     return requested
 
 
@@ -195,7 +211,7 @@ async def test_supported_url_imports_and_requests_the_exact_archive_of_the_right
     requested = install_fake(monkeypatch, {archive_url(): FakeResponse(200, [good_archive()])})
     res = await import_git(async_client)
     assert res.status_code == 201, res.text
-    assert requested == [archive_url()], "the repository name 'widget' must not be altered"
+    assert requested == ["https://api.github.com/repos/acme/widget", archive_url()], "the repository name 'widget' must not be altered"
     body = res.json()
     root = sandbox / "workspaces" / body["id"]
     assert (root / "README.md").exists() and (root / "src" / "app.py").exists()
@@ -216,19 +232,48 @@ async def test_url_forms_all_request_the_same_correct_archive(async_client, monk
     requested = install_fake(monkeypatch, {archive_url(repo=repo): FakeResponse(200, [good_archive()])})
     res = await import_git(async_client, git_url)
     assert res.status_code == 201, res.text
-    assert requested == [archive_url(repo=repo)]
+    assert requested == [f"https://api.github.com/repos/acme/{repo}", archive_url(repo=repo)]
 
 
-async def test_falls_back_to_master_then_main_in_the_existing_order(async_client, monkeypatch):
-    requested = install_fake(monkeypatch, {archive_url(branch="master"): FakeResponse(200, [good_archive()])})
-    assert (await import_git(async_client, branch="dev")).status_code == 201
-    assert requested == [archive_url(branch="dev"), archive_url(branch="master")]
+async def test_explicit_branch_is_requested_exactly_and_missing_branch_is_not_substituted(async_client, sandbox, monkeypatch):
+    requested = install_fake(monkeypatch, {archive_url(branch="master"): FakeResponse(200, [good_archive()])},
+                              default_branch="master")
+    name = new_name()
+    res = await async_client.post("/api/projects/git", json={
+        "name": name, "git_url": OK_URL, "branch": "dev",
+    })
+    assert res.status_code == 404
+    assert res.json()["detail"] == "Branch 'dev' was not found in acme/widget."
+    assert requested == ["https://api.github.com/repos/acme/widget", archive_url(branch="dev")]
+    assert not (sandbox / "workspaces" / name).exists()
+    assert (await async_client.get(f"/api/projects/{name}")).status_code == 404
 
 
-async def test_default_branch_is_main_and_the_download_stops_at_the_first_success(async_client, monkeypatch):
-    requested = install_fake(monkeypatch, {archive_url(): FakeResponse(200, [good_archive()])})
+async def test_omitted_branch_uses_github_default_branch(async_client, monkeypatch):
+    requested = install_fake(monkeypatch, {archive_url(branch="master"): FakeResponse(200, [good_archive()])},
+                              default_branch="master")
     assert (await import_git(async_client)).status_code == 201
-    assert requested == [archive_url()]
+    assert requested == ["https://api.github.com/repos/acme/widget", archive_url(branch="master")]
+
+
+async def test_branch_with_path_segments_is_encoded_and_requested_exactly(async_client, monkeypatch):
+    branch = "release/v2"
+    requested = install_fake(monkeypatch, {
+        archive_url(branch="release/v2"): FakeResponse(200, [good_archive()]),
+    })
+    res = await import_git(async_client, branch=branch)
+    assert res.status_code == 201, res.text
+    assert requested == ["https://api.github.com/repos/acme/widget", archive_url(branch=branch)]
+
+
+async def test_github_rate_limit_has_actionable_status(async_client, sandbox, monkeypatch):
+    requested = install_fake(monkeypatch, {}, metadata_status=403, metadata_headers={"x-ratelimit-remaining": "0"})
+    name = new_name()
+    res = await async_client.post("/api/projects/git", json={"name": name, "git_url": OK_URL})
+    assert res.status_code == 429
+    assert "rate limit" in res.json()["detail"].lower()
+    assert requested == ["https://api.github.com/repos/acme/widget"]
+    assert not (sandbox / "workspaces" / name).exists()
 
 
 @pytest.mark.parametrize("git_url", [
@@ -253,29 +298,29 @@ async def test_existing_project_name_is_409_before_any_network_call(async_client
     assert requested == []
 
 
-async def test_repository_that_cannot_be_downloaded_is_a_generic_400(async_client, sandbox, monkeypatch):
-    requested = install_fake(monkeypatch, {})
+async def test_repository_not_found_or_private_is_reported_before_archive_download(async_client, sandbox, monkeypatch):
+    requested = install_fake(monkeypatch, {}, metadata_status=404)
     name = new_name()
     res = await async_client.post("/api/projects/git", json={"name": name, "git_url": OK_URL})
-    assert res.status_code == 400
-    assert "Could not download repository archive from GitHub (acme/widget)" in res.json()["detail"]
-    assert len(requested) == 3  # branch (main), master, main
+    assert res.status_code == 404
+    assert "not found or is inaccessible" in res.json()["detail"]
+    assert requested == ["https://api.github.com/repos/acme/widget"]
     assert not (sandbox / "workspaces" / name).exists()
 
 
 async def test_a_tiny_response_is_not_accepted_as_an_archive(async_client, monkeypatch):
     requested = install_fake(monkeypatch, {archive_url(): FakeResponse(200, [b"PK" * 10])})
     res = await import_git(async_client)
-    assert res.status_code == 400
-    assert "Could not download repository archive" in res.json()["detail"]  # treated as "no archive", not as a corrupt ZIP
-    assert len(requested) == 3  # and the other branches were still tried
+    assert res.status_code == 502
+    assert "empty or invalid repository archive" in res.json()["detail"]
+    assert requested == ["https://api.github.com/repos/acme/widget", archive_url()]
 
 
 async def test_network_failures_do_not_leak_their_message(async_client, sandbox, monkeypatch):
-    install_fake(monkeypatch, {}, raises=RuntimeError("secret-proxy-credentials user:hunter2@10.0.0.5"))
+    install_fake(monkeypatch, {}, raises=httpx.ConnectError("secret-proxy-credentials user:hunter2@10.0.0.5"))
     name = new_name()
     res = await async_client.post("/api/projects/git", json={"name": name, "git_url": OK_URL})
-    assert res.status_code == 400
+    assert res.status_code == 502
     assert "hunter2" not in res.text and "secret" not in res.text
     assert not (sandbox / "workspaces" / name).exists()
 
@@ -293,7 +338,7 @@ async def test_download_over_the_limit_is_413_and_reading_stops_early(async_clie
     assert res.status_code == 413
     assert "1000 byte limit" in res.json()["detail"]
     assert response.consumed <= 1000 + 400, f"kept downloading: {response.consumed} bytes read"
-    assert requested == [archive_url()], "an oversized archive must not trigger the fallback branches"
+    assert requested == ["https://api.github.com/repos/acme/widget", archive_url()], "an oversized archive must not trigger another branch request"
     assert not (sandbox / "workspaces" / name).exists()
 
 

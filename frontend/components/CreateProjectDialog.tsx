@@ -30,7 +30,7 @@ export function CreateProjectDialog({ open, onClose, onCreated }: CreateProjectD
   const [description, setDescription] = useState("");
   const [template, setTemplate] = useState(TEMPLATES[0]);
   const [gitUrl, setGitUrl] = useState("");
-  const [gitBranch, setGitBranch] = useState("main");
+  const [gitBranch, setGitBranch] = useState("");
   const [selectedZip, setSelectedZip] = useState<File | null>(null);
 
   const [touched, setTouched] = useState(false);
@@ -46,7 +46,7 @@ export function CreateProjectDialog({ open, onClose, onCreated }: CreateProjectD
     setDescription("");
     setTemplate(TEMPLATES[0]);
     setGitUrl("");
-    setGitBranch("main");
+    setGitBranch("");
     setSelectedZip(null);
     setTouched(false);
     setBusy(false);
@@ -128,7 +128,7 @@ export function CreateProjectDialog({ open, onClose, onCreated }: CreateProjectD
         const res = await importGitProject({
           name,
           git_url: gitUrl.trim(),
-          branch: gitBranch.trim() || "main",
+          ...(gitBranch.trim() ? { branch: gitBranch.trim() } : {}),
           description: description.trim() || undefined,
         });
         setBusy(false);
@@ -237,13 +237,14 @@ export function CreateProjectDialog({ open, onClose, onCreated }: CreateProjectD
               />
             </label>
             <label className="block space-y-1">
-              <span className="font-semibold text-slate-300">Branch</span>
+              <span className="font-semibold text-slate-300">Branch <span className="font-normal text-slate-500">(optional)</span></span>
               <input
                 value={gitBranch}
                 onChange={(e) => setGitBranch(e.target.value)}
-                placeholder="main"
+                placeholder="Leave blank to use the repository default"
                 className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white outline-none focus:border-indigo-500"
               />
+              <span className="text-[11px] text-slate-500">An entered branch is used exactly; StackPilot will not substitute another branch.</span>
             </label>
           </div>
         )}

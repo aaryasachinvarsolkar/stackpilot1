@@ -233,6 +233,7 @@ export interface GraphLink {
   type: string;
   kinds?: string[];
   site_count?: number;
+  relationship_count?: number;
   sites?: GraphSite[];
   sites_truncated?: boolean;
 }

@@ -82,8 +82,15 @@
 .g-mode-selector button.selected { color:#fff; background:#293858; box-shadow:inset 0 0 0 1px #51658d; }
 .g-mode-selector button:disabled { cursor:not-allowed; color:#71809a; }
 .g-search-wide { width:min(320px,92%); }
-.g-filters { display:flex; gap:6px; padding:0 8px 8px; }
-.g-filters select { min-width:0; flex:1; padding:6px; border-radius:6px; color:#cbd5e1; background:#172238; border:1px solid #354765; font-size:10px; }
+.g-filters { display:flex; flex-wrap:wrap; gap:6px; padding:0 8px 8px; }
+.g-filters select { min-width:0; flex:1 1 110px; padding:6px; border-radius:6px; color:#cbd5e1; background:#172238; border:1px solid #354765; font-size:10px; }
+.g-expanded-groups { display:flex; flex-wrap:wrap; gap:4px; padding:0 8px 7px; max-height:74px; overflow:auto; }
+.g-expanded-groups button { padding:4px 7px; border:1px solid #344560; background:#172238; font-size:10px; }
+.g-group-card { position:relative; padding-bottom:30px; background:linear-gradient(130deg,#182942,#111c30); border-color:#405675; }
+.g-group-card strong { padding-right:25px; }
+.g-group-count { margin:4px 0; color:#bac9df; font-size:10px; }
+.g-group-toggle { position:absolute; right:12px; bottom:6px; z-index:2; padding:4px 8px!important; border:1px solid #415778; background:#1b2d48; color:#d7e4f7!important; font-size:10px; }
+.g-group-summary { color:#b6c6dc!important; font-size:10px!important; text-transform:none!important; letter-spacing:0!important; line-height:1.5; }
 .g-results button small { display:block; color:#8fa2bf; font-family:monospace; font-size:10px; }
 .g-card .g-signature { direction:ltr; text-align:left; color:#d2dbea; }
 .g-card .g-path { font-size:10px; color:#8fa2bf; }

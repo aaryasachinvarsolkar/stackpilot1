@@ -180,6 +180,7 @@ function FileGraph({projectId,onSelectFile,fileCount,onRefresh}: Props) {
         {mode==="functions"&&data.meta?.truncated&&<div className="g-status g-truncated-banner">This bounded function graph is partial. Use local exploration to inspect connections around a symbol.</div>}
         <GraphCanvas key={`${mode}-${data.meta?.generation}-${data.meta?.symbol_id??"all"}`} mode={mode} data={data}
           onOpen={onSelectFile} onExplore={explore} onAnalyzeImpact={mode==="functions"?analyze:undefined}
+          onResetOverview={()=>setLocalTarget(null)}
           impact={impact} impactBusy={impactBusy} impactError={impactError}/>
       </>:<div className="g-message"><FileStack/><strong>{mode==="functions"?"No indexed functions are available":fileCount===0?"The workspace is empty":"No supported source files"}</strong>
         {mode==="functions"?"Index supported files to build the function graph.":"Add supported Python, JavaScript, TypeScript or Go files and reindex."}</div>}
