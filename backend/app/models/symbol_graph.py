@@ -29,6 +29,39 @@ class ProjectIndexState(Base):
     diagnostics: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
 
 
+class ProjectIndexFileCoverage(Base):
+    """Per-generation outcome for each safely discovered workspace file."""
+
+    __tablename__ = "project_index_file_coverage"
+
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    generation: Mapped[int] = mapped_column(Integer, primary_key=True)
+    file_path: Mapped[str] = mapped_column(String(1024), primary_key=True)
+    language: Mapped[str | None] = mapped_column(String(32))
+    source_sha256: Mapped[str | None] = mapped_column(String(64))
+    parser_version: Mapped[int | None] = mapped_column(Integer)
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False)
+    diagnostic_category: Mapped[str | None] = mapped_column(String(64))
+    diagnostic_message: Mapped[str | None] = mapped_column(Text)
+    diagnostic_line: Mapped[int | None] = mapped_column(Integer)
+    diagnostic_column: Mapped[int | None] = mapped_column(Integer)
+
+    __table_args__ = (
+        CheckConstraint(
+            "outcome IN ('parsed', 'failed', 'unsupported', 'excluded')",
+            name="ck_project_index_file_coverage_outcome",
+        ),
+        CheckConstraint(
+            "(diagnostic_line IS NULL OR diagnostic_line >= 1) AND "
+            "(diagnostic_column IS NULL OR diagnostic_column >= 1)",
+            name="ck_project_index_file_coverage_location",
+        ),
+        Index("ix_project_index_file_coverage_outcome", "project_id", "generation", "outcome"),
+    )
+
+
 class FileEvidence(Base):
     __tablename__ = "file_evidence"
 

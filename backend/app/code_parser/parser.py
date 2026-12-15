@@ -1,6 +1,6 @@
 from pathlib import Path
 from typing import Dict, Optional, Union
-from tree_sitter import Language, Parser, Tree
+from tree_sitter import Language, Parser, Query, QueryCursor, Tree
 
 import tree_sitter_python
 import tree_sitter_typescript
@@ -12,22 +12,11 @@ from app.code_parser.evidence import Evidence
 from app.code_parser.languages.python import extract_python_symbols_and_imports
 from app.code_parser.languages.typescript import extract_typescript_symbols_and_imports
 from app.code_parser.languages.go import extract_go_symbols_and_imports
+from app.code_parser.languages.registry import EXTENSION_TO_LANG, detect_language
 
 # Lazy-loaded Language and Parser singletons
 _LANGUAGES: Dict[str, Language] = {}
 _PARSERS: Dict[str, Parser] = {}
-
-EXTENSION_TO_LANG: Dict[str, str] = {
-    ".py": "python",
-    ".ts": "typescript",
-    ".tsx": "tsx",
-    ".js": "javascript",
-    ".jsx": "javascript",
-    ".mjs": "javascript",
-    ".cjs": "javascript",
-    ".go": "go",
-}
-
 
 def _get_language(lang_key: str) -> Optional[Language]:
     if lang_key in _LANGUAGES:
@@ -62,15 +51,12 @@ def _get_parser(lang_key: str) -> Optional[Parser]:
     return parser
 
 
-def detect_language(path_or_ext: str) -> Optional[str]:
-    ext = Path(path_or_ext).suffix.lower()
-    return EXTENSION_TO_LANG.get(ext)
-
-
 def parse_source(
     source: Union[str, bytes],
     file_path_or_ext: str,
     language: Optional[str] = None,
+    *,
+    extract_invalid_syntax: bool = False,
 ) -> ParsedFile:
     lang_key = language.lower() if language else detect_language(file_path_or_ext)
     if not lang_key:
@@ -129,6 +115,29 @@ def parse_source(
 
     root = tree.root_node
     syntax_valid = not root.has_error
+    error_location = None
+    if not syntax_valid:
+        # Keep QueryCursor alive while using captured Nodes. Captures reference
+        # native tree state; reading them after a temporary cursor is destroyed
+        # produced inconsistent coordinates and native access violations.
+        query = Query(_get_language(lang_key), "(ERROR) @error (MISSING) @missing")
+        cursor = QueryCursor(query)
+        captures = cursor.captures(root)
+        candidates = captures.get("error", []) or captures.get("missing", [])
+        if candidates:
+            error_node = min(candidates, key=lambda node: node.start_byte)
+            point = error_node.start_point
+            error_location = (point.row + 1, point.column + 1)
+    error_line, error_column = error_location or (None, None)
+    error = None if syntax_valid else "Tree-sitter reported syntax errors (root.has_error)"
+    if not syntax_valid and not extract_invalid_syntax:
+        # Malformed trees are diagnostics, not extraction evidence. Traversing
+        # some large invalid ECMAScript trees can corrupt native Tree-sitter
+        # state; the indexer must classify the file as failed without walking it.
+        return ParsedFile(
+            language=lang_key, syntax_valid=False, error=error,
+            error_line=error_line, error_column=error_column,
+        )
     evidence = Evidence(source_bytes)
 
     try:
@@ -154,7 +163,9 @@ def parse_source(
         symbols=symbols,
         imports=imports,
         syntax_valid=syntax_valid,
-        error=None if syntax_valid else "Tree-sitter reported syntax errors (root.has_error)",
+        error=error,
+        error_line=error_line,
+        error_column=error_column,
         calls=evidence.calls,
         bases=evidence.bases,
         bindings=evidence.bindings,

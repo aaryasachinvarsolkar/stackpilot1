@@ -44,14 +44,19 @@ function GraphToolbar({busy,expanded,mode,setMode,expand,refresh}: {
 }
 
 function GraphStatus({meta}: {meta: NonNullable<ProjectGraphData["meta"]>}) {
-  const inventoryOnly=meta.inventory_only || meta.freshness!=="fresh";
+  const inventoryOnly=meta.inventory_only;
+  const partial=meta.freshness==="partial";
+  const diagnosticCount=meta.file_diagnostics?.length??0;
   return <div className="g-status" role="status">
-    <span style={{color:inventoryOnly?"#fbbf24":"#5eead4"}}>● {meta.freshness.replace(/_/g," ")}</span>
-    <span>{inventoryOnly?"Inventory only":"Indexed relationships"}</span>
+    <span style={{color:inventoryOnly||partial?"#fbbf24":"#5eead4"}}>● {meta.freshness.replace(/_/g," ")}</span>
+    <span>{inventoryOnly?"Inventory only":partial?"Verified partial coverage":"Indexed relationships"}</span>
     <span>Generation {meta.generation}</span>
     {!inventoryOnly&&<span>{meta.unresolved_count} unresolved</span>}
+    {partial&&meta.coverage&&<span>{meta.coverage.successfully_indexed_files} indexed · {meta.coverage.failed_files} failed</span>}
     {(meta.truncated||meta.inventory_truncated)&&<strong className="text-amber-300">partial view · graph is bounded</strong>}
     {inventoryOnly&&<span>Reindex to publish current relationships.</span>}
+    {partial&&<span>Relationships shown are verified only for successfully indexed files.</span>}
+    {partial&&diagnosticCount>0&&<span>{diagnosticCount} file diagnostic(s) available in Index Status.</span>}
     {!inventoryOnly&&meta.level==="symbol"&&meta.total_links===0&&<span>No resolved symbol relationships in this graph.</span>}
   </div>;
 }
@@ -137,8 +142,8 @@ function FileGraph({projectId,onSelectFile,fileCount,onRefresh}: Props) {
       if(disposed||!result.data)return;
       const next={freshness:result.data.freshness,generation:result.data.generation??0,errors:result.data.errors??[]};
       setIndexStatus(next);
-      if(next.freshness==="fresh"&&(!data||next.generation>(data.meta?.generation??0)))void loadGraph(mode);
-      else if(next.freshness!=="fresh"&&data?.meta?.freshness==="fresh")void loadGraph(mode);
+      if(["fresh","partial"].includes(next.freshness)&&(!data||next.generation>(data.meta?.generation??0)))void loadGraph(mode);
+      else if(!["fresh","partial"].includes(next.freshness)&&["fresh","partial"].includes(data?.meta?.freshness||""))void loadGraph(mode);
     };
     const timer=window.setInterval(()=>void poll(),5000);
     return()=>{disposed=true;window.clearInterval(timer);};

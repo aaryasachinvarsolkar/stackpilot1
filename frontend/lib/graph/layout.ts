@@ -82,7 +82,7 @@ export function layout(ids: string[], links: Arc[], columns = 4, nodeWidth = WID
 }
 
 export function visibleLinks(data: ProjectGraphData) {
-  if (!data.meta || data.meta.inventory_only || data.meta.freshness !== "fresh") return [];
+  if (!data.meta || data.meta.inventory_only || !["fresh", "partial"].includes(data.meta.freshness)) return [];
   const ids = new Set(data.nodes.map(n => n.id));
   return data.links.filter(l => ids.has(l.source) && ids.has(l.target));
 }

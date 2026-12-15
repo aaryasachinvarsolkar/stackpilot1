@@ -161,10 +161,12 @@ export function DashboardView({ onOpenProject, onNewProject, refreshKey }: Dashb
                       <FolderGit2 className="h-5 w-5" />
                     </div>
                     <div className="flex flex-col items-end gap-1">
-                      {project.workspaceExists ? (
+                      {project.workspaceStatus === "inaccessible" ? (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-300 font-mono text-[10px] font-semibold">Folder inaccessible</span>
+                      ) : project.workspaceExists && project.workspaceStatus === "available" ? (
                         <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 font-mono text-[10px] font-semibold">Folder found</span>
                       ) : (
-                        <span className="px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-300 font-mono text-[10px] font-semibold">{project.workspaceStatus === "inaccessible" ? "Folder inaccessible" : "Source missing - restore"}</span>
+                        <span className="px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-300 font-mono text-[10px] font-semibold">Source missing - restore</span>
                       )}
                       {project.origin === "unclassified" && (
                         <span

@@ -97,6 +97,8 @@ class ParsedFile:
     imports: List[ImportReference] = field(default_factory=list)
     syntax_valid: bool = True
     error: Optional[str] = None
+    error_line: Optional[int] = None
+    error_column: Optional[int] = None
     calls: List[CallReference] = field(default_factory=list)
     bases: List[BaseReference] = field(default_factory=list)
     bindings: List[ScopeBinding] = field(default_factory=list)

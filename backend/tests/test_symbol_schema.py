@@ -17,6 +17,7 @@ from app.models import (
 from tests.test_migrations import alembic_run, integrity_ok, make_legacy_db, names, revision_of, table_shape
 
 GRAPH_TABLES = {"project_index_state", "file_evidence", "symbol_nodes", "symbol_edges"}
+COVERAGE_TABLES = {"project_index_file_coverage"}
 ORIGINAL = ("projects", "project_files", "code_chunks", "embeddings", "conversations", "messages")
 
 
@@ -55,7 +56,7 @@ async def test_seeded_0004_upgrade_downgrade_reupgrade(tmp_path):
         if revision == "0004":
             assert revision_of(path) == "0004"
             assert table_shape(path) == shape
-        else:
+        elif revision == "0005":
             assert revision_of(path) == "0005"
             assert set(table_shape(path)) == set(shape) | GRAPH_TABLES
             with closing(sqlite3.connect(path)) as conn:
@@ -63,6 +64,9 @@ async def test_seeded_0004_upgrade_downgrade_reupgrade(tmp_path):
                     assert conn.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
                 conn.execute("INSERT INTO project_index_state (project_id) VALUES ('pid-0')")
                 conn.commit()
+        else:
+            assert revision_of(path) == "0006"
+            assert set(table_shape(path)) == set(shape) | GRAPH_TABLES | COVERAGE_TABLES
 
 
 def node(project, file, **overrides):
@@ -93,8 +97,8 @@ def edge(source, target, **overrides):
 async def graph(tmp_path):
     path = tmp_path / "fresh.db"
     await alembic_run(command.upgrade, path, "head")
-    assert revision_of(path) == "0005"
-    assert GRAPH_TABLES <= names(path, "table")
+    assert revision_of(path) == "0006"
+    assert GRAPH_TABLES | COVERAGE_TABLES <= names(path, "table")
     assert {"ix_symbol_nodes_project_file", "ix_symbol_edges_incoming", "ix_symbol_edges_outgoing"} <= names(path, "index")
     engine = create_engine(f"sqlite:///{path.as_posix()}")
     try:

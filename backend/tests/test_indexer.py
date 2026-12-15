@@ -359,6 +359,8 @@ async def test_unreadable_file_fault_isolation(async_client: AsyncClient, multi_
     d = res.json()
     assert d["status"] == "completed_with_errors"
     assert any("bad_read.py" in err for err in d["errors"])
+    assert d["freshness"] == "partial"
+    assert d["file_diagnostics"][0]["category"] == "read_error"
 
     # Other valid files must still be indexed
     assert d["files_indexed"] >= 5

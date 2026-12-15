@@ -163,6 +163,11 @@ export interface IndexStatus {
   files_scanned?: number;
   files_indexed?: number;
   errors: string[];
+  coverage?: {
+    total_discovered_files: number; eligible_files: number; successfully_indexed_files: number;
+    failed_files: number; unsupported_files: number; excluded_files: number; coverage_complete: boolean;
+  } | null;
+  file_diagnostics?: Array<{path: string; category?: string | null; message?: string | null; line?: number | null; column?: number | null}>;
 }
 
 export const fetchIndexStatus = (id: string, signal: AbortSignal) =>
@@ -235,7 +240,9 @@ export interface GraphLink {
 export interface ProjectGraphData {
   meta?: { level?: "file" | "symbol"; freshness: string; generation: number; inventory_only: boolean; truncated: boolean; unresolved_count: number;
     total_nodes?: number; total_links?: number; returned_nodes?: number; returned_links?: number; omitted_nodes?: number;
-    omitted_links?: number; inventory_truncated?: boolean; reason_counts?: Record<string, number>; symbol_id?: string | null;
+    omitted_links?: number; inventory_truncated?: boolean; reason_counts?: Record<string, number>; symbol_id?: string | null; status?: string;
+    coverage?: IndexStatus["coverage"];
+    file_diagnostics?: IndexStatus["file_diagnostics"];
     depth?: number | null };
   nodes: GraphNode[];
   links: GraphLink[];

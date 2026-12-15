@@ -20,6 +20,7 @@ from app.services.workspace import (
     PATH_ERROR_MESSAGE,
     UnsafePathError,
     resolve_in_project,
+    workspace_status,
 )
 
 logger = logging.getLogger(__name__)
@@ -137,12 +138,18 @@ def scan_directory_tree(dir_path: str, base_path: str) -> List[TreeNode]:
 
 
 def _workspace_root(project: Project) -> Path:
-    """The project's folder on disk, or a 404 if it does not exist (no demo fallback)."""
+    """Return an accessible workspace, distinguishing a missing path from denied access."""
     root = Path(project.root_path)
-    if not root.is_dir():
+    folder = workspace_status(root)
+    if folder == "missing":
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Workspace folder for project '{project.name}' does not exist on disk.",
+            detail={"code": "workspace_missing", "message": "Project source folder is missing."},
+        )
+    if folder != "available":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "workspace_inaccessible", "message": "Project source folder exists but is inaccessible to the backend process."},
         )
     return root
 

@@ -239,13 +239,16 @@ func (c *DatabaseConfig) DSN() string {
 
 
 def test_malformed_syntax_error_handling():
-    # Tree-sitter handles incomplete/malformed code gracefully
+    # Invalid files are diagnostics by default; they do not contribute symbols.
     malformed_py = "def incomplete_func(\nclass Broken:\n    def valid_sub(): pass\n"
     res = parse_source(malformed_py, "broken.py")
     assert res.language == "python"
     assert res.syntax_valid is False  # root_node.has_error is True
-    # Should still extract symbols that can be parsed
-    sym_names = [s.name for s in res.symbols]
+    assert res.symbols == [] and res.imports == []
+
+    # Callers that explicitly need the legacy best-effort output can opt in.
+    legacy = parse_source(malformed_py, "broken.py", extract_invalid_syntax=True)
+    sym_names = [s.name for s in legacy.symbols]
     assert "Broken" in sym_names or "valid_sub" in sym_names or "incomplete_func" in sym_names
 
 

@@ -145,6 +145,18 @@ async def test_project_whose_folder_is_missing_reports_zero_files_and_workspace_
     assert data["workspace_exists"] is False
 
 
+async def test_existing_inaccessible_workspace_is_not_reported_as_missing(async_client, project, monkeypatch):
+    from app.api import projects as projects_api
+
+    monkeypatch.setattr(projects_api, "workspace_status", lambda _path: "inaccessible")
+    response = await async_client.get(f"/api/projects/{project['id']}")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["workspace_status"] == "inaccessible"
+    assert data["workspace_exists"] is True
+    assert data["file_count"] == 0  # no files can be measured under this simulated access denial
+
+
 async def test_failed_database_write_removes_only_the_folder_just_created(async_client, sandbox, monkeypatch):
     name = _name()
 

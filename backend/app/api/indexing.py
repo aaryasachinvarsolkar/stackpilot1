@@ -42,6 +42,8 @@ class IndexJobResponse(BaseModel):
     excluded_count: int = 0
     unresolved_count: int = 0
     reason_counts: dict[str, int] = Field(default_factory=dict)
+    coverage: dict[str, int | bool] | None = None
+    file_diagnostics: List[dict] = Field(default_factory=list)
 
     @classmethod
     def from_job_status(cls, job: IndexingJobStatus, state=None, freshness=None) -> "IndexJobResponse":
@@ -49,7 +51,7 @@ class IndexJobResponse(BaseModel):
         freshness = freshness or index_state.known_status(state)
         restored = job.status == "idle" and state is not None
         persisted_status = {
-            "fresh": "completed", "incomplete": "completed_with_errors",
+            "fresh": "completed", "partial": "completed_with_errors", "incomplete": "completed_with_errors",
             "queued": "queued", "building": "running", "failed": "failed",
         }
         return cls(
@@ -58,11 +60,13 @@ class IndexJobResponse(BaseModel):
             mutation_epoch=state.mutation_epoch if state else 0,
             parser_version=state.parser_version if state else 0,
             resolver_version=state.resolver_version if state else 0,
-            scan_complete=info.get("scan_complete", job.scan_complete) if freshness == "fresh" else False,
+            scan_complete=info.get("scan_complete", job.scan_complete) if freshness in {"fresh", "partial"} else False,
             files_failed=info.get("files_failed", job.files_failed),
             excluded_count=info.get("excluded_count", job.excluded_count),
             unresolved_count=info.get("unresolved_count", 0),
             reason_counts=info.get("reason_counts", {}),
+            coverage=info.get("coverage", job.coverage),
+            file_diagnostics=info.get("file_diagnostics", job.file_diagnostics),
             project_id=job.project_id,
             status=persisted_status.get(freshness, job.status) if restored else job.status,
             files_scanned=info.get("files_scanned", job.files_scanned),

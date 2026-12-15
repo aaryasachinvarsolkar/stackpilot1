@@ -6,7 +6,9 @@ from contextlib import asynccontextmanager
 from sqlalchemy import func, select, update
 
 from app.database import AsyncSessionLocal
-from app.models import FileEvidence, Project, ProjectIndexState, SymbolEdge, SymbolNode
+from app.models import (
+    FileEvidence, Project, ProjectIndexFileCoverage, ProjectIndexState, SymbolEdge, SymbolNode,
+)
 
 PARSER_VERSION = 1
 RESOLVER_VERSION = 1
@@ -62,7 +64,7 @@ async def run_mutation(project_id, operation, *args):
 def known_status(state, previously_indexed=False):
     if state is None:
         return "needs_reindex" if previously_indexed else "unindexed"
-    if state.status == "fresh" and (
+    if state.status in {"fresh", "partial"} and (
         state.parser_version != PARSER_VERSION or state.resolver_version != RESOLVER_VERSION
     ):
         return "needs_reindex"
@@ -79,31 +81,45 @@ async def check_freshness(project, db, *, persist=True):
     lock = await get_project_lock(pid)
     if status == "building" and not lock.locked():
         return "incomplete"
-    if status != "fresh":
+    published_status = status in {"fresh", "partial"}
+    if not published_status:
         return status
     generation, epoch = state.generation, state.mutation_epoch
     snapshot = await asyncio.to_thread(read_snapshot, project.root_path)
     if snapshot.errors:
         status = "incomplete"
-    elif state.manifest_sha256 != snapshot.manifest:
-        status = "dirty"
     else:
-        for table, expected in (
-            (FileEvidence, len(snapshot.sources)),
-            (SymbolNode, state.diagnostics.get("node_count")),
-            (SymbolEdge, state.diagnostics.get("edge_count")),
-        ):
-            actual = await db.scalar(select(func.count()).select_from(table).where(table.project_id == pid))
-            if actual != expected:
+        expected_manifest = snapshot.manifest if state.diagnostics.get("coverage_manifest_version") == 2 else snapshot.legacy_manifest
+        if state.manifest_sha256 != expected_manifest:
+            status = "dirty"
+    if status in {"fresh", "partial"}:
+        expected_coverage = state.diagnostics.get("coverage")
+        if expected_coverage:
+            actual_coverage = await db.scalar(select(func.count()).select_from(ProjectIndexFileCoverage).where(
+                ProjectIndexFileCoverage.project_id == pid,
+                ProjectIndexFileCoverage.generation == generation,
+            ))
+            if actual_coverage != expected_coverage.get("total_discovered_files"):
                 status = "needs_reindex"
-                break
-    if status != "fresh" and not persist:
-        return status
-    if status != "fresh":
+        if status in {"fresh", "partial"}:
+            expected_nodes = state.diagnostics.get("node_count")
+            expected_edges = state.diagnostics.get("edge_count")
+            for table, expected in ((FileEvidence, state.diagnostics.get("coverage", {}).get("successfully_indexed_files")),
+                                    (SymbolNode, expected_nodes), (SymbolEdge, expected_edges)):
+                if expected is None:
+                    continue
+                actual = await db.scalar(select(func.count()).select_from(table).where(table.project_id == pid))
+                if actual != expected:
+                    status = "needs_reindex"
+                    break
+    if status not in {"fresh", "partial"}:
+        if not persist:
+            return status
         reason = {"incomplete": "scan_failed", "dirty": "manifest_changed",
-                  "needs_reindex": "inventory_mismatch"}[status]
+                  "needs_reindex": "inventory_mismatch"}.get(status, "index_invalid")
         result = await db.execute(update(ProjectIndexState).where(
-            ProjectIndexState.project_id == pid, ProjectIndexState.status == "fresh",
+            ProjectIndexState.project_id == pid,
+            ProjectIndexState.status.in_(["fresh", "partial"]),
             ProjectIndexState.generation == generation, ProjectIndexState.mutation_epoch == epoch,
         ).values(status=status, diagnostics={"reason_counts": {reason: 1}}))
         if result.rowcount:

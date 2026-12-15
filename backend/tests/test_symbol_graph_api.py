@@ -42,7 +42,7 @@ async def indexed(tmp_path, async_client):
 
 
 async def test_file_projection(indexed, async_client, monkeypatch):
-    monkeypatch.setattr(indexer, "parse_source", lambda *_: pytest.fail("graph reparsed files"))
+    monkeypatch.setattr(indexer, "parse_isolated", lambda *_: pytest.fail("graph reparsed files"))
     result = await graph(async_client, indexed)
     assert {n["path"] for n in result["nodes"]} == set(SOURCES)
     assert not next(n for n in result["nodes"] if n["path"] == "data.json")["analyzed"]
@@ -163,7 +163,7 @@ async def test_unknown_and_foreign(indexed, async_client, project):
 
 
 @pytest.mark.parametrize("state", ["unindexed", "dirty", "external", "incomplete", "failed"])
-async def test_inventory_only(tmp_path, async_client, save, monkeypatch, state):
+async def test_inventory_only_or_partial(tmp_path, async_client, save, monkeypatch, state):
     p = await workspace(tmp_path / "states", SOURCES)
     if state != "unindexed":
         await index(async_client, p)
@@ -180,6 +180,14 @@ async def test_inventory_only(tmp_path, async_client, save, monkeypatch, state):
         monkeypatch.setattr(indexer, "publish_graph", fail)
         await index(async_client, p)
     file = await graph(async_client, p)
+    if state == "incomplete":
+        assert file["meta"]["status"] == "partial"
+        assert file["meta"]["coverage"]["failed_files"] == 1
+        assert file["links"] and not file["meta"]["inventory_only"]
+        symbols = await graph(async_client, p, level="symbol")
+        assert symbols["meta"]["freshness"] == "partial"
+        assert symbols["nodes"] and symbols["links"]
+        return
     assert file["nodes"] and not file["links"] and file["meta"]["inventory_only"]
     error = await graph(async_client, p, 409, level="symbol")
     assert error["detail"]["code"] == "index_not_fresh"

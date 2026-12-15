@@ -4,7 +4,7 @@ import { fetchIndexStatus, type IndexStatus } from "./api";
 export const pendingIndex = (state?: string) => state === "queued" || state === "building";
 
 const labels: Record<string, string> = {
-  queued: "Waiting to index", building: "Indexing", fresh: "Ready",
+  queued: "Waiting to index", building: "Indexing", fresh: "Ready", partial: "Ready · partial coverage",
   unindexed: "Index not started", incomplete: "Incomplete", failed: "Index failed",
   dirty: "Source changed", needs_reindex: "Reindex required", missing: "Source missing",
   inaccessible: "Source inaccessible",

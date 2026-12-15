@@ -8,7 +8,9 @@ from sqlalchemy import and_, func, literal, select, union_all
 from sqlalchemy.orm import aliased
 
 from app.api.graph_schemas import GraphLink, GraphMeta, GraphNode, GraphResponse, GraphSite
-from app.models import CodeChunk, ProjectFile, ProjectIndexState, SymbolEdge, SymbolNode
+from app.models import (
+    CodeChunk, ProjectFile, ProjectIndexFileCoverage, ProjectIndexState, SymbolEdge, SymbolNode,
+)
 from app.services import grounding, index_state
 from app.services.indexer import MAX_INDEX_FILES, is_indexable_file
 from app.services.workspace import file_role
@@ -65,11 +67,18 @@ async def symbols(db, pid, center, depth, limit):
     return nodes, rows[0][-1] if rows else 0, scope
 
 
-async def files(db, project, fresh, limit):
+async def files(db, project, indexed, limit, state=None):
     paths, partial = await asyncio.to_thread(inventory, project.root_path)
     known = set()
-    if fresh:
-        known = set(await db.scalars(select(ProjectFile.file_path).filter_by(project_id=project.id)))
+    if indexed:
+        if state and state.diagnostics.get("coverage_manifest_version") == 2:
+            known = set(await db.scalars(select(ProjectIndexFileCoverage.file_path).where(
+                ProjectIndexFileCoverage.project_id == project.id,
+                ProjectIndexFileCoverage.generation == state.generation,
+                ProjectIndexFileCoverage.outcome == "parsed",
+            )))
+        else:
+            known = set(await db.scalars(select(ProjectFile.file_path).filter_by(project_id=project.id)))
         paths.update(known)
     return [GraphNode(id=p, label=p.rsplit("/", 1)[-1], path=p, type=file_role(p),
                       project_id=project.id, analyzed=p in known)
@@ -136,36 +145,52 @@ async def get_graph(db, project, level, symbol_id, depth, max_nodes, max_links):
     freshness = await index_state.check_freshness(project, db, persist=False)
     state = await db.get(ProjectIndexState, pid)
     generation = state.generation if state else 0
-    fresh = freshness == "fresh"
+    indexed = freshness in {"fresh", "partial"}
+    fresh = indexed
     links, total_links, scope = [], 0, None
     partial = False
-    if level == "symbol" and fresh:
+    if level == "symbol" and indexed:
         nodes, total_nodes, scope = await symbols(db, pid, symbol_id, depth, max_nodes)
     elif level == "file":
-        nodes, total_nodes, partial = await files(db, project, fresh, max_nodes)
-    if fresh:
+        nodes, total_nodes, partial = await files(db, project, indexed, max_nodes, state)
+    if indexed:
         links, total_links = await relationships(db, pid, level, nodes, scope, max_links)
         # External editors do not advance the database generation during projection.
         current_status = await index_state.check_freshness(project, db, persist=False)
         current = await db.get(ProjectIndexState, pid, populate_existing=True)
-        if not current or current.generation != generation or current_status != "fresh" or current.status != "fresh":
+        if not current or current.generation != generation or current_status != freshness or current.status != freshness:
             freshness = current_status if current_status != "fresh" else "dirty"
-            fresh = False
+            indexed = fresh = False
             if level == "file":
-                nodes, total_nodes, partial = await files(db, project, False, max_nodes)
+                nodes, total_nodes, partial = await files(db, project, False, max_nodes, state)
                 links, total_links = [], 0
-    if not fresh and level == "symbol":
+    if not indexed and level == "symbol":
         raise HTTPException(409, detail={"code": "index_not_fresh", "freshness": freshness,
                                          "generation": generation})
     diagnostics = state.diagnostics if fresh else {}
+    coverage = diagnostics.get("coverage")
+    file_diagnostics = []
+    if coverage and state:
+        rows = await db.scalars(select(ProjectIndexFileCoverage).where(
+            ProjectIndexFileCoverage.project_id == pid,
+            ProjectIndexFileCoverage.generation == generation,
+            ProjectIndexFileCoverage.outcome == "failed",
+        ).order_by(ProjectIndexFileCoverage.file_path))
+        file_diagnostics = [
+            {"path": row.file_path, "language": row.language,
+             "category": row.diagnostic_category, "message": row.diagnostic_message,
+             "line": row.diagnostic_line, "column": row.diagnostic_column}
+            for row in rows
+        ]
     meta = GraphMeta(
-        level=level, freshness=freshness, generation=generation, inventory_only=not fresh,
+        level=level, freshness=freshness, generation=generation, inventory_only=not indexed,
         total_nodes=total_nodes, total_links=total_links, returned_nodes=len(nodes), returned_links=len(links),
         omitted_nodes=total_nodes-len(nodes), omitted_links=total_links-len(links),
         inventory_truncated=partial, truncated=partial or total_nodes > len(nodes) or total_links > len(links),
         unresolved_count=diagnostics.get("unresolved_count", 0), reason_counts=diagnostics.get("reason_counts", {}),
+        status=state.status if state else "unindexed", coverage=coverage, file_diagnostics=file_diagnostics,
         symbol_id=symbol_id, depth=depth if symbol_id else None,
     )
     summary = (f"{len(nodes)} of {total_nodes} nodes, {len(links)} of {total_links} relationships"
-               if fresh else f"File inventory only ({freshness}). Index the project to view dependencies.")
+               if indexed else f"File inventory only ({freshness}). Index the project to view dependencies.")
     return GraphResponse(nodes=nodes, links=links, summary=summary, meta=meta)

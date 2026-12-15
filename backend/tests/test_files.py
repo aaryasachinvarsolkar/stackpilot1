@@ -67,6 +67,15 @@ async def test_project_with_missing_folder_is_404_and_nothing_is_created(async_c
     assert not folder.exists(), "saving must not conjure a missing project folder"
 
 
+async def test_inaccessible_workspace_is_not_returned_as_an_empty_tree(async_client: AsyncClient, project, monkeypatch):
+    from app.api import files as files_api
+
+    monkeypatch.setattr(files_api, "workspace_status", lambda _path: "inaccessible")
+    res = await async_client.get(files_url(project, "tree"))
+    assert res.status_code == 409
+    assert res.json()["detail"]["code"] == "workspace_inaccessible"
+
+
 # --- read --------------------------------------------------------------------------------
 
 async def test_get_file_content(async_client: AsyncClient, project):

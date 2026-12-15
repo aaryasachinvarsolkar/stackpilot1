@@ -155,9 +155,10 @@ export function WorkspaceView({ project, onBack, onOpenSample, onDirtyChange }: 
   const info = !isSample && meta.status === "ok" && meta.data.name === name ? meta.data : undefined;
   const { job, refresh } = useIndexStatus(info?.id, changeCount + reload, tab);
   const freshness = job?.freshness ?? info?.index_status;
-  const unavailable = freshness === "missing" || freshness === "inaccessible" || !info?.workspace_exists;
+  const unavailable = freshness === "missing" || freshness === "inaccessible" ||
+    info?.workspace_status === "missing" || info?.workspace_status === "inaccessible" || !info?.workspace_exists;
   const waiting = pendingIndex(freshness);
-  const retryable = !!info?.workspace_exists && !unavailable && !waiting &&
+  const retryable = !!info?.workspace_exists && info?.workspace_status === "available" && !unavailable && !waiting &&
     ["failed", "incomplete", "dirty", "needs_reindex", "unindexed"].includes(freshness || "");
 
   async function retryIndexing() {
@@ -394,7 +395,11 @@ export function WorkspaceView({ project, onBack, onOpenSample, onDirtyChange }: 
         return;
       }
       setMeta({ status: "ok", data: m.data });
-      if (!m.data.workspace_exists) {
+      if (m.data.workspace_status === "inaccessible") {
+        setTree({ status: "error", message: "Project source folder exists but is inaccessible to the backend process." });
+        return;
+      }
+      if (m.data.workspace_status === "missing" || !m.data.workspace_exists) {
         setTree({ status: "missing", message: "This project's folder does not exist on disk." });
         return;
       }

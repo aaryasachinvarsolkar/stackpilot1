@@ -125,7 +125,8 @@ describe("unfinished features say so", () => {
 
   it("the real graph distinguishes inventory from bounded static dependencies", () => {
     expect(GRAPH).not.toContain("import-line scan");
-    expect(GRAPH).toContain('inventoryOnly?"Inventory only":"Indexed relationships"');
+    expect(GRAPH).toContain("meta.coverage.successfully_indexed_files");
+    expect(GRAPH).toContain("meta.coverage.failed_files");
     expect(GRAPH).toContain("unresolved_count");
     expect(GRAPH).toContain("partial view");
   });

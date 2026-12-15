@@ -37,6 +37,7 @@ from app.services.workspace import (
     detect_project_languages,
     extract_zip_archive,
     parse_github_url,
+    workspace_path_exists,
 )
 
 logger = logging.getLogger(__name__)
@@ -240,7 +241,7 @@ def to_response(p: Project, state: ProjectIndexState | None = None) -> ProjectRe
         is_indexed=bool(on_disk is not None and p.is_indexed and known_status(state) == "fresh"),
         languages=p.languages or [],
         file_count=on_disk or 0,
-        workspace_exists=on_disk is not None,
+        workspace_exists=workspace_path_exists(p.root_path),
         workspace_status=folder,
         index_status=known_status(state, p.is_indexed),
         origin=p.origin,
@@ -419,7 +420,7 @@ async def _publish(db, name, origin, description, *, archive=None, template=None
                 state.mutation_epoch += 1
             state.status, state.diagnostics = "queued", {}
             result = to_response(project, state)
-            if not result.workspace_exists:
+            if result.workspace_status != "available":
                 raise HTTPException(503, "Published workspace is unavailable. Import was not completed.")
             await db.commit()
             published = False  # No cleanup after successful commit, even if delivery fails.

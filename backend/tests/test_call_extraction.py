@@ -149,6 +149,14 @@ def test_python_root_error_is_explicit():
     assert not result.syntax_valid and "root.has_error" in result.error
 
 
+def test_invalid_javascript_reports_one_based_location_without_extracting_broken_tree():
+    source = "function goToLanding() {\n  return true;\n}\n}\n"
+    results = [parse_source(source, "frontend/app.js") for _ in range(8)]
+    assert all(not result.syntax_valid for result in results)
+    assert all(result.error_line == 4 and result.error_column == 1 for result in results)
+    assert all(result.symbols == [] and result.imports == [] for result in results)
+
+
 @pytest.mark.parametrize("suffix", ["ts", "tsx", "js", "jsx", "mjs", "cjs"])
 def test_ecmascript_owners_and_sites(suffix):
     result = parsed("""import api, {get as fetch, send} from './api';

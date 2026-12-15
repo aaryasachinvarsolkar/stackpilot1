@@ -72,6 +72,17 @@ def workspace_status(path: str | Path) -> str:
     return "available"
 
 
+def workspace_path_exists(path: str | Path) -> bool:
+    """Whether a filesystem entry exists, independently of whether this process can enumerate it."""
+    try:
+        Path(path).lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return False
+    return True
+
+
 def validate_project_name(name: str) -> str:
     """Return the name unchanged if it is safe to use as a folder name, else raise ValueError."""
     if not isinstance(name, str) or not PROJECT_NAME_PATTERN.match(name):

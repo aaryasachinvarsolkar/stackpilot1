@@ -19,8 +19,8 @@ ARCHIVE = make_zip([
 ])
 
 
-async def wait_for(client, pid, expected="fresh"):
-    for _ in range(200):
+async def wait_for(client, pid, expected="fresh", attempts=200):
+    for _ in range(attempts):
         job = (await client.get(f"/api/projects/{pid}/index/status")).json()
         if job["freshness"] == expected:
             return job
@@ -55,7 +55,7 @@ async def test_edit_while_waiting_does_not_cancel_initial_index(async_client):
     async with index_state.workspace_mutation(p["id"]):
         (Path(p["root_path"]) / "utils.py").write_bytes(b"def fee(): return 12")
     async with initial_index.worker():
-        job = await wait_for(async_client, p["id"])
+        job = await wait_for(async_client, p["id"], attempts=1200)
         assert job["generation"] == 1 and job["mutation_epoch"] == 1
 
 

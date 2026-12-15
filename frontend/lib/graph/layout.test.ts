@@ -70,6 +70,9 @@ describe("file graph layout",()=>{
   it.each(["dirty","needs_reindex","failed","incomplete","building","unindexed"])("suppresses edges when %s",freshness=>{
     expect(visibleLinks({...graph,meta:{...meta,freshness}})).toEqual([]);
   });
+  it("shows only API-published relationships from verified partial generations",()=>{
+    expect(visibleLinks({...graph,meta:{...meta,freshness:"partial"}})).toEqual(links);
+  });
   it("fails closed without freshness or in inventory mode",()=>{
     expect(visibleLinks({...graph,meta:undefined})).toEqual([]);
     expect(visibleLinks({...graph,meta:{...meta,inventory_only:true}})).toEqual([]);

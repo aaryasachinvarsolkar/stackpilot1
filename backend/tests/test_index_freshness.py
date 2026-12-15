@@ -53,7 +53,7 @@ async def test_incremental_evidence_and_embeddings(async_client, project, source
         db.add(embedding)
         await db.commit()
     with monkeypatch.context() as patch:
-        patch.setattr(indexer, "parse_source", lambda *_: pytest.fail("unchanged file reparsed"))
+        patch.setattr(indexer, "parse_isolated", lambda *_: pytest.fail("unchanged file reparsed"))
         assert (await index(async_client, project))["files_indexed"] == 0
     async with AsyncSessionLocal() as db:
         assert await db.get(Embedding, embedding.id)
@@ -100,9 +100,8 @@ async def test_add_remove_and_zero_symbols(async_client, project, source):
     assert (await index(async_client, project))["files_indexed"] == 0
 
 
-async def test_failed_read_and_syntax_preserve_rows(async_client, project, source, monkeypatch):
+async def test_failed_read_and_syntax_exclude_stale_rows_from_partial_generation(async_client, project, source, monkeypatch):
     await index(async_client, project)
-    old, chunks = await rows(project)
     original = Path.read_bytes
 
     def denied(path):
@@ -113,14 +112,16 @@ async def test_failed_read_and_syntax_preserve_rows(async_client, project, sourc
     with monkeypatch.context() as patch:
         patch.setattr(Path, "read_bytes", denied)
         result = await index(async_client, project)
-        assert result["freshness"] == "incomplete" and result["files_failed"] == 1
+        assert result["freshness"] == "partial" and result["files_failed"] == 1
         assert "sensitive text" not in str(result)
-        assert (await rows(project))[1][0].id == chunks[0].id
+        assert "fn.py" in str(result["file_diagnostics"])
+        assert (await rows(project)) == (None, [])
     source.write_bytes(b"def bad(: secret_text")
     result = await index(async_client, project)
-    assert result["freshness"] == "incomplete" and result["reason_counts"] == {"syntax_error": 1}
+    assert result["freshness"] == "partial"
+    assert result["file_diagnostics"][0]["category"] == "syntax_error"
     assert "secret_text" not in str(result)
-    assert (await rows(project))[0].source_sha256 == old.source_sha256
+    assert (await rows(project)) == (None, [])
 
 
 async def test_cap_and_inaccessible_scan(async_client, project, source, monkeypatch):

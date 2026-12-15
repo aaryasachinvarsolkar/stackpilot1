@@ -89,7 +89,7 @@ async def test_isolation_limits_and_external(payments, async_client, tmp_path):
     assert (await get(async_client, other))["generation"] == 1
     file.write_bytes(b"def broken(:")
     await index(async_client, payments)
-    assert (await get(async_client, payments, 409))["detail"]["freshness"] == "incomplete"
+    assert (await get(async_client, payments, 409))["detail"]["freshness"] == "partial"
 
 
 async def test_evidence_cap(tmp_path, async_client):

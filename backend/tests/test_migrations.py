@@ -156,14 +156,14 @@ async def test_baseline_revision_reproduces_the_pre_alembic_schema_exactly(tmp_p
     assert table_shape(fresh) == table_shape(legacy)
 
 
-async def test_there_is_a_single_linear_history_ending_at_0005():
+async def test_there_is_a_single_linear_history_ending_at_0006():
     from alembic.script import ScriptDirectory
 
     script = ScriptDirectory.from_config(alembic_config())
-    assert head_revision() == "0005"
-    assert script.get_heads() == ["0005"], "there must be exactly one head (no branches)"
-    assert [r.revision for r in script.walk_revisions()] == ["0005", "0004", "0003", "0002", "0001"]
-    assert [r.down_revision for r in script.walk_revisions()] == ["0004", "0003", "0002", "0001", None]
+    assert head_revision() == "0006"
+    assert script.get_heads() == ["0006"], "there must be exactly one head (no branches)"
+    assert [r.revision for r in script.walk_revisions()] == ["0006", "0005", "0004", "0003", "0002", "0001"]
+    assert [r.down_revision for r in script.walk_revisions()] == ["0005", "0004", "0003", "0002", "0001", None]
 
 
 
@@ -196,7 +196,7 @@ async def test_legacy_database_is_stamped_then_upgraded_without_changing_any_val
     assert snapshot(db) == before, "stamping must not touch data"
 
     await alembic_run(command.upgrade, db, "head")
-    assert revision_of(db) == "0005"
+    assert revision_of(db) == "0006"
     assert snapshot(db) == before, "every original value of every row must be identical after upgrade"
 
     integrity_ok(db)
@@ -233,7 +233,7 @@ async def test_upgrade_twice_is_a_no_op(tmp_path):
     after_first = (snapshot(db), table_shape(db))
     await alembic_run(command.upgrade, db, "head")
     assert (snapshot(db), table_shape(db)) == after_first
-    assert revision_of(db) == "0005"
+    assert revision_of(db) == "0006"
 
 
 
@@ -313,7 +313,7 @@ async def test_guard_builds_the_schema_on_a_completely_empty_database(tmp_path):
         await ensure_database_ready(engine)
     finally:
         await engine.dispose()
-    assert revision_of(db) == "0005"
+    assert revision_of(db) == "0006"
     assert {"projects", "project_files", "conversations", "messages", "code_chunks", "embeddings"} <= names(db, "table")
     assert {"status", "grounding"} <= set(columns(db, "messages"))
 
@@ -482,11 +482,11 @@ async def test_upgrade_downgrade_upgrade_round_trips(tmp_path):
     db = await db_at_0002(tmp_path)
     shape_0002 = table_shape(db)
     await alembic_run(command.upgrade, db, "head")
-    shape_0005 = table_shape(db)
+    shape_0006 = table_shape(db)
     await alembic_run(command.downgrade, db, "0002")
     assert table_shape(db) == shape_0002
     await alembic_run(command.upgrade, db, "head")
-    assert table_shape(db) == shape_0005 and revision_of(db) == "0005"
+    assert table_shape(db) == shape_0006 and revision_of(db) == "0006"
     integrity_ok(db)
 
 
@@ -543,6 +543,57 @@ async def test_0004_creates_code_chunks_and_embeddings_tables(tmp_path):
     assert "ux_code_chunks_file_chunk_index" in names(db, "index")
     assert "ux_embeddings_chunk_model" in names(db, "index")
     assert "ux_project_files_id_project_id" in names(db, "index")
+
+
+async def test_0006_backfills_only_hash_verified_complete_generations_and_rolls_back_cleanly(tmp_path):
+    db = tmp_path / "coverage-migration.db"
+    await alembic_run(command.upgrade, db, "0005")
+    conn = sqlite3.connect(db)
+    conn.execute("PRAGMA foreign_keys=ON")
+    now = "2026-12-15 00:00:00"
+    digest = "a" * 64
+    try:
+        for pid, name in (("p1", "complete"), ("p2", "incomplete")):
+            conn.execute(
+                "INSERT INTO projects (id,name,root_path,is_indexed,languages,file_count,created_at,updated_at) "
+                "VALUES (?,?,?,1,'[]',1,?,?)", (pid,name,f"/tmp/{pid}",now,now))
+            conn.execute(
+                "INSERT INTO project_files (id,project_id,file_path,file_name,file_size_bytes,language,last_scanned_at,created_at,updated_at,file_hash) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)", (f"f-{pid}",pid,"main.py","main.py",10,"python",now,now,now,digest))
+            conn.execute(
+                "INSERT INTO file_evidence (project_id,file_id,source_sha256,parser_version,language,evidence) "
+                "VALUES (?,?,?,?,?,?)", (pid,f"f-{pid}",digest,1,"python",json.dumps({"path":"main.py"})))
+            conn.execute(
+                "INSERT INTO project_index_state (project_id,generation,status,manifest_sha256,diagnostics) "
+                "VALUES (?,?,?,?,?)", (pid,7 if pid=="p1" else 0,"fresh" if pid=="p1" else "incomplete",digest,"{}"))
+        # A hash mismatch is not evidence of a current parsed file.
+        conn.execute("UPDATE project_files SET file_hash=? WHERE id='f-p2'", ("b" * 64,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    await alembic_run(command.upgrade, db, "0006")
+    conn = sqlite3.connect(db)
+    try:
+        rows = conn.execute(
+            "SELECT project_id,generation,file_path,source_sha256,outcome FROM project_index_file_coverage"
+        ).fetchall()
+        assert rows == [("p1", 7, "main.py", digest, "parsed")]
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    finally:
+        conn.close()
+    integrity_ok(db)
+
+    await alembic_run(command.downgrade, db, "0005")
+    assert revision_of(db) == "0005"
+    assert "project_index_file_coverage" not in names(db, "table")
+    conn = sqlite3.connect(db)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0] == 2
+        assert conn.execute("SELECT COUNT(*) FROM file_evidence").fetchone()[0] == 2
+    finally:
+        conn.close()
+    integrity_ok(db)
 
 
 async def test_0004_composite_foreign_key_prevents_mismatched_project_file(tmp_path):

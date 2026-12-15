@@ -58,6 +58,9 @@ class GraphMeta(BaseModel):
     truncated: bool
     unresolved_count: int
     reason_counts: dict[str, int] = Field(default_factory=dict)
+    status: str = "unindexed"
+    coverage: dict[str, int | bool] | None = None
+    file_diagnostics: list[dict] = Field(default_factory=list)
     symbol_id: str | None = None
     depth: int | None = None
 

@@ -12,6 +12,7 @@ from app.api.run import ProxyPreflightMiddleware
 from app.services import runner, initial_index
 from app.database import engine
 from app.database.migrations import ensure_database_ready
+from app.code_parser.worker import close_parser_worker
 
 logging.basicConfig(
     level=logging.INFO if not settings.DEBUG else logging.DEBUG,
@@ -35,6 +36,7 @@ async def lifespan(app: FastAPI):
         yield
     logger.info("Shutting down STACKPILOT Backend Service...")
     await runner.stop_all()  # never leave a project's process running after the backend is gone
+    await asyncio.to_thread(close_parser_worker)
     await engine.dispose()
 
 
