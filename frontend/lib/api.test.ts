@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fetchFile, fetchTree, reindexGraph, saveFileContent } from "@/lib/api";
+import { analyzeFunctionImpact, fetchFile, fetchTree, getProjectGraph, getSymbolNeighborhood, reindexGraph, saveFileContent } from "@/lib/api";
 
 type FetchCall = { url: string; init?: RequestInit };
 let calls: FetchCall[];
@@ -32,13 +32,30 @@ it("reindexes explicitly and reloads the live graph including incomplete status"
   expect((await reindexGraph("a b")).data).toEqual(graph);
   expect(fetch.mock.calls[0][0]).toMatch(/projects\/a%20b\/index$/);
   expect(fetch.mock.calls[0][1].method).toBe("POST");
-  expect(fetch.mock.calls[1][0]).toMatch(/projects\/a%20b\/graph$/);
+  expect(fetch.mock.calls[1][0]).toMatch(/projects\/a%20b\/graph\?level=file$/);
 });
 
 it("reports a busy index without presenting cached relationships", async () => {
   respondWith(409, { detail: "busy" });
   expect(await reindexGraph("p")).toMatchObject({ ok: false, status: 409, message: "busy" });
   expect(calls).toHaveLength(1);
+});
+
+it("requests the bounded persisted symbol graph and encodes local stable IDs", async () => {
+  respondWith(200, {nodes:[],links:[],summary:"",meta:{level:"symbol",freshness:"fresh",generation:4,inventory_only:false,truncated:false,unresolved_count:0}});
+  await getProjectGraph("project/one",undefined,"symbol");
+  expect(calls[0].url).toBe("http://127.0.0.1:8000/api/projects/project%2Fone/graph?level=symbol&max_nodes=500&max_links=1000");
+  await getSymbolNeighborhood("project/one","stable/id",2);
+  expect(calls[1].url).toBe("http://127.0.0.1:8000/api/projects/project%2Fone/graph?level=symbol&symbol_id=stable%2Fid&depth=2&max_nodes=500&max_links=1000");
+});
+
+it("requests deterministic static impact for the exact symbol generation", async () => {
+  respondWith(200,{target:{symbol_id:"sid",qualified_name:"payments.charge",kind:"function",path:"payments.py",signature:"def charge()",start_line:1,end_line:3},
+    direct:[],indirect:[],outgoing:[],affected_files:{},generation:7,freshness:"fresh",kinds:["calls"],max_depth:3,max_nodes:100,
+    max_sites:2000,max_outgoing:100,examined_sites:0,truncated:false,limit_reasons:[],unresolved_count:0,reason_counts:{},limitations:[]});
+  const result=await analyzeFunctionImpact("p","stable-id",7);
+  expect(result.data?.target.symbol_id).toBe("sid");
+  expect(calls[0].url).toBe("http://127.0.0.1:8000/api/projects/p/impact?symbol_id=stable-id&index_generation=7");
 });
 
 describe("saveFileContent", () => {

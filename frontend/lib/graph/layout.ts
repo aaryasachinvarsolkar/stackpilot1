@@ -2,11 +2,12 @@ import type { GraphLink, GraphNode, ProjectGraphData } from "@/lib/api";
 
 export type GraphMode = "files" | "functions" | "architecture";
 export const WIDTH = 232, HEIGHT = 100;
+export const graphEntityName = (mode: GraphMode) => mode === "functions" ? "symbols" : "files";
 type Arc = Pick<GraphLink, "source" | "target">;
 type Point = { x: number; y: number };
 
 // Collapse strongly connected components for ranking only. Every real node and arc survives.
-export function layout(ids: string[], links: Arc[], columns = 4) {
+export function layout(ids: string[], links: Arc[], columns = 4, nodeWidth = WIDTH, nodeHeight = HEIGHT) {
   const sorted = [...ids].sort();
   const next = new Map(sorted.map(id => [id, [] as string[]]));
   const neighbors = new Map(sorted.map(id => [id, [] as string[]]));
@@ -53,7 +54,7 @@ export function layout(ids: string[], links: Arc[], columns = 4) {
 
   const points = new Map<string, Point>(), seen = new Set<string>();
   const single: string[] = [];
-  const dx = WIDTH + 146, dy = HEIGHT + 52;
+  const dx = nodeWidth + 146, dy = nodeHeight + 52;
   let top = 0, widest = 0;
   for (const id of sorted) {
     if (seen.has(id)) continue;
@@ -89,7 +90,8 @@ export function visibleLinks(data: ProjectGraphData) {
 export const relation = (link: GraphLink) => link.kinds?.join(" · ") || link.type;
 export function searchFiles(nodes: GraphNode[], query: string) {
   const q = query.trim().toLowerCase();
-  return nodes.filter(n => !q || [n.label,n.path].some(value => value.toLowerCase().includes(q)));
+  return nodes.filter(n => !q || [n.label,n.path,n.qualified_name ?? "",n.signature ?? ""]
+    .some(value => value.toLowerCase().includes(q)));
 }
 
 export function connections(id: string, links: GraphLink[]) {

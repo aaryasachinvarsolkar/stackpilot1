@@ -68,6 +68,27 @@ async def test_symbols_and_sites(indexed, async_client):
     assert data == await graph(async_client, indexed, level="symbol")
 
 
+async def test_duplicate_symbol_names_keep_file_scoped_ids_and_edges(tmp_path, async_client):
+    p = await workspace(tmp_path / "duplicate-names", {
+        "caller.py": "from selected import process\ndef caller(): process()\ndef disconnected(): pass",
+        "selected.py": "def process(): pass",
+        "other.py": "def process(): pass",
+    })
+    await index(async_client, p)
+    data = await graph(async_client, p, level="symbol")
+    duplicates = [n for n in data["nodes"] if n["qualified_name"] == "process"]
+    assert {(n["path"], n["kind"]) for n in duplicates} == {
+        ("selected.py", "function"), ("other.py", "function")
+    }
+    assert len({n["id"] for n in duplicates}) == 2
+    caller = next(n for n in data["nodes"] if n["qualified_name"] == "caller")
+    selected = next(n for n in duplicates if n["path"] == "selected.py")
+    assert any(e["source"] == caller["id"] and e["target"] == selected["id"] and e["type"] == "calls"
+               for e in data["links"])
+    disconnected = next(n for n in data["nodes"] if n["qualified_name"] == "disconnected")
+    assert all(e["source"] != disconnected["id"] and e["target"] != disconnected["id"] for e in data["links"])
+
+
 async def test_local_bidirectional_and_cycles(tmp_path, async_client):
     p = await workspace(tmp_path / "local", {"x.py": """def first(): second()
 def second(): center()

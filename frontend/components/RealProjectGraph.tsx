@@ -3,7 +3,8 @@
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Boxes, Expand, FileStack, Loader2, RefreshCw, Shrink } from "lucide-react";
-import { getProjectGraph, reindexGraph, type ProjectGraphData } from "@/lib/api";
+import { analyzeFunctionImpact, fetchIndexStatus, getProjectGraph, getSymbolNeighborhood, reindexGraph,
+  type FunctionImpact, type ProjectGraphData } from "@/lib/api";
 import type { GraphMode } from "@/lib/graph/layout";
 import "./graph/graph.css";
 
@@ -14,19 +15,25 @@ interface Props {
   projectId: string;
   fileCount?: number;
   onRefresh?: () => void;
-  onSelectFile?: (path: string) => void;
+  onSelectFile?: (path: string, line?:number, endLine?:number) => void;
 }
 
 export function RealProjectGraph(props: Props) {
   return <FileGraph key={props.projectId} {...props} />;
 }
 
-function GraphToolbar({ busy, expanded, expand, refresh }: {
-  busy: boolean; expanded: boolean; expand: () => void; refresh: (index: boolean) => void;
+function GraphToolbar({busy,expanded,mode,setMode,expand,refresh}: {
+  busy: boolean; expanded: boolean; mode:GraphMode; setMode:(mode:GraphMode)=>void;
+  expand: () => void; refresh: (index: boolean) => void;
 }) {
   return <header className="g-toolbar">
     <FileStack size={18} className="text-indigo-400" />
-    <strong>File dependencies</strong>
+    <strong>Dependency Graph</strong>
+    <nav className="g-mode-selector" aria-label="Graph mode">
+      <button aria-pressed={mode==="files"} className={mode==="files"?"selected":""} onClick={()=>setMode("files")}>Files</button>
+      <button aria-pressed={mode==="functions"} className={mode==="functions"?"selected":""} onClick={()=>setMode("functions")}>Functions</button>
+      <button aria-disabled="true" disabled title="Architecture view is planned for a later checkpoint">Architecture · later</button>
+    </nav>
     <div className="flex-1" />
     <button title="Refresh graph" aria-label="Refresh graph" disabled={busy} onClick={() => refresh(false)}><RefreshCw size={15} /></button>
     <button className="g-primary" disabled={busy} onClick={() => refresh(true)}><Boxes size={15}/> Reindex project</button>
@@ -36,61 +43,140 @@ function GraphToolbar({ busy, expanded, expand, refresh }: {
   </header>;
 }
 
-function GraphStatus({ meta }: { meta: NonNullable<ProjectGraphData["meta"]> }) {
-  const inventory_only = meta.inventory_only || meta.freshness !== "fresh";
+function GraphStatus({meta}: {meta: NonNullable<ProjectGraphData["meta"]>}) {
+  const inventoryOnly=meta.inventory_only || meta.freshness!=="fresh";
   return <div className="g-status" role="status">
-    <span style={{color:inventory_only ? "#fbbf24" : "#5eead4"}}>● {meta.freshness.replace(/_/g," ")}</span>
-    <span>{inventory_only ? "Inventory only" : "Static dependencies"}</span>
+    <span style={{color:inventoryOnly?"#fbbf24":"#5eead4"}}>● {meta.freshness.replace(/_/g," ")}</span>
+    <span>{inventoryOnly?"Inventory only":"Indexed relationships"}</span>
     <span>Generation {meta.generation}</span>
-    {!inventory_only && <span>{meta.unresolved_count} unresolved</span>}
-    {(meta.truncated || meta.inventory_truncated) && <strong className="text-amber-300">partial view · search covers visible files</strong>}
-    {inventory_only && <span>Reindex to see current relationships.</span>}
+    {!inventoryOnly&&<span>{meta.unresolved_count} unresolved</span>}
+    {(meta.truncated||meta.inventory_truncated)&&<strong className="text-amber-300">partial view · graph is bounded</strong>}
+    {inventoryOnly&&<span>Reindex to publish current relationships.</span>}
+    {!inventoryOnly&&meta.level==="symbol"&&meta.total_links===0&&<span>No resolved symbol relationships in this graph.</span>}
   </div>;
 }
 
 function FileGraph({projectId,onSelectFile,fileCount,onRefresh}: Props) {
-  const [data,setData] = useState<ProjectGraphData>();
-  const [busy,setBusy] = useState("Loading graph…");
-  const [error,setError] = useState("");
-  const [expanded,setExpanded] = useState(false);
-  const pending = useRef<AbortController>();
-  const refresh = useCallback(async (index: boolean) => {
+  const [data,setData]=useState<ProjectGraphData>();
+  const [busy,setBusy]=useState("Loading graph…");
+  const [error,setError]=useState("");
+  const [expanded,setExpanded]=useState(false);
+  const [mode,setMode]=useState<GraphMode>("files");
+  const [localTarget,setLocalTarget]=useState<{id:string;depth:1|2}|null>(null);
+  const [indexStatus,setIndexStatus]=useState<{freshness:string;generation:number;errors:string[]}>();
+  const [impact,setImpact]=useState<FunctionImpact|null>(null);
+  const [impactBusy,setImpactBusy]=useState(false);
+  const [impactError,setImpactError]=useState("");
+  const pending=useRef<AbortController>();
+  const impactRequest=useRef<AbortController>();
+
+  const loadGraph=useCallback(async(nextMode:GraphMode,center?:string,depth:1|2=1)=>{
     pending.current?.abort();
-    const controller = new AbortController();
-    pending.current = controller;
-    setData(undefined);
-    setError("");
-    setBusy(index ? "Indexing project…" : "Loading graph…");
+    const controller=new AbortController(); pending.current=controller;
+    setData(undefined); setError(""); setBusy(center?"Exploring local function relationships…":"Loading graph…");
     try {
-      const result = await (index ? reindexGraph : getProjectGraph)(projectId, controller.signal);
-      if (controller.signal.aborted) return;
-      onRefresh?.();
-      if (!result.ok || !result.data?.meta || !Array.isArray(result.data.nodes) || !Array.isArray(result.data.links)) {
-        setError(result.message || "Missing graph or freshness information.");
-      } else setData(result.data);
-    } catch {
-      if (!controller.signal.aborted) setError("Could not load the dependency graph.");
-    } finally {
-      if (!controller.signal.aborted) setBusy("");
-    }
+      const result=nextMode==="files"?await getProjectGraph(projectId,controller.signal,"file"):
+        center?await getSymbolNeighborhood(projectId,center,depth,controller.signal):await getProjectGraph(projectId,controller.signal,"symbol");
+      if(controller.signal.aborted) return;
+      if(!result.ok||!result.data?.meta||!Array.isArray(result.data.nodes)||!Array.isArray(result.data.links)) {
+        setError(result.message||"A fresh index is required to display symbol relationships.");
+        const status=await fetchIndexStatus(projectId,controller.signal);
+        if(!controller.signal.aborted&&status.data) setIndexStatus({freshness:status.data.freshness,generation:status.data.generation??0,errors:status.data.errors??[]});
+      } else {
+        setData(result.data); setIndexStatus({freshness:result.data.meta.freshness,generation:result.data.meta.generation,errors:[]});
+        setImpact(null); setImpactError(""); onRefresh?.();
+      }
+    } catch { if(!controller.signal.aborted)setError("Could not load the dependency graph."); }
+    finally { if(!controller.signal.aborted)setBusy(""); }
   },[projectId,onRefresh]);
-  useEffect(() => {
-    void refresh(false);
-    return () => pending.current?.abort();
-  },[refresh]);
-  const mode: GraphMode = "files";
-  return <section className={"sp-graph " + (expanded ? "g-expanded" : "")} aria-label="File dependencies"
-    onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented) setExpanded(false); }}>
-    <GraphToolbar busy={!!busy} expanded={expanded} expand={() => setExpanded(!expanded)} refresh={refresh}/>
-    {data?.meta && <GraphStatus meta={data.meta}/>}
-    {data?.meta?.freshness === "fresh" && !data.links.length && data.nodes.length > 0 &&
-      <div className="g-status">{data.nodes.some(n=>n.analyzed)
-        ? "No resolved dependencies between visible files." : "No supported source files in this inventory."}</div>}
-    {busy ? <div role="status" className="g-message"><Loader2 className="animate-spin"/>{busy}</div>
-      : error ? <div role="alert" className="g-message"><strong>Graph unavailable</strong>{error}
-          <button onClick={() => refresh(false)}>Try again</button></div>
-      : data?.nodes.length ? <GraphCanvas mode={mode} data={data} onOpen={onSelectFile}/>
-      : <div className="g-message"><FileStack/><strong>{fileCount === 0 ? "The workspace is empty" : "No supported source files"}</strong>
-          Add supported Python, JavaScript, TypeScript or Go files and reindex.</div>}
+
+  const refresh=useCallback(async(index:boolean)=>{
+    pending.current?.abort();
+    const controller=new AbortController(); pending.current=controller;
+    setData(undefined);setError("");setBusy(index?"Indexing project…":"Loading graph…");setImpact(null);
+    try {
+      if(index) {
+        const result=await reindexGraph(projectId,controller.signal);
+        if(controller.signal.aborted)return;
+        onRefresh?.();
+        if(!result.ok||!result.data?.meta){setError(result.message||"The project index could not be refreshed.");return;}
+        let nextData:ProjectGraphData|undefined=result.data;
+        if(mode!=="files") {
+          const symbols=await getProjectGraph(projectId,controller.signal,"symbol");
+          if(!symbols.ok||!symbols.data?.meta) {
+            const current=await fetchIndexStatus(projectId,controller.signal);
+            if(current.data)setIndexStatus({freshness:current.data.freshness,generation:current.data.generation??0,errors:current.data.errors??[]});
+            setError(symbols.message||"The index is not fresh enough to publish function relationships.");
+            return;
+          }
+          nextData=symbols.data;
+        }
+        if(!nextData){setError("The index completed, but the function graph could not be loaded.");return;}
+        setData(nextData);
+      } else {
+        const result=mode==="files"?await getProjectGraph(projectId,controller.signal,"file"):await getProjectGraph(projectId,controller.signal,"symbol");
+        if(controller.signal.aborted)return;
+        if(!result.ok||!result.data?.meta)setError(result.message||"Could not load the dependency graph.");
+        else setData(result.data);
+      }
+      if(!controller.signal.aborted) {
+        const current=await fetchIndexStatus(projectId,controller.signal);
+        if(current.data)setIndexStatus({freshness:current.data.freshness,generation:current.data.generation??0,errors:current.data.errors??[]});
+      }
+    } catch {if(!controller.signal.aborted)setError("Could not load the dependency graph.");}
+    finally {if(!controller.signal.aborted)setBusy("");}
+  },[projectId,mode,onRefresh]);
+
+  useEffect(()=>{void loadGraph(mode,mode==="functions"?localTarget?.id:undefined,localTarget?.depth??1);
+    return()=>pending.current?.abort();},[loadGraph,mode,localTarget]);
+  useEffect(()=>{
+    let disposed=false;
+    const poll=async()=>{
+      const controller=new AbortController();
+      const result=await fetchIndexStatus(projectId,controller.signal);
+      if(disposed||!result.data)return;
+      const next={freshness:result.data.freshness,generation:result.data.generation??0,errors:result.data.errors??[]};
+      setIndexStatus(next);
+      if(next.freshness==="fresh"&&(!data||next.generation>(data.meta?.generation??0)))void loadGraph(mode);
+      else if(next.freshness!=="fresh"&&data?.meta?.freshness==="fresh")void loadGraph(mode);
+    };
+    const timer=window.setInterval(()=>void poll(),5000);
+    return()=>{disposed=true;window.clearInterval(timer);};
+  },[projectId,mode,data,loadGraph]);
+  useEffect(()=>()=>impactRequest.current?.abort(),[projectId]);
+
+  const explore=useCallback((id:string,depth:1|2=1)=>{setLocalTarget({id,depth});setMode("functions");},[]);
+  const analyze=useCallback(async(symbolId:string)=>{
+    const generation=data?.meta?.generation;
+    if(!generation)return;
+    impactRequest.current?.abort();const controller=new AbortController();impactRequest.current=controller;
+    setImpactBusy(true);setImpactError("");setImpact(null);
+    const result=await analyzeFunctionImpact(projectId,symbolId,generation,controller.signal);
+    if(controller.signal.aborted)return;
+    if(result.ok&&result.data)setImpact(result.data);else setImpactError(result.message||"Static impact could not be loaded. The index may have changed.");
+    setImpactBusy(false);
+  },[projectId,data]);
+
+  return <section className={"sp-graph "+(expanded?"g-expanded":"")} aria-label="Dependency graph"
+    onKeyDown={event=>{if(event.key==="Escape"&&!event.defaultPrevented)setExpanded(false);}}>
+    <GraphToolbar busy={!!busy} expanded={expanded} mode={mode} setMode={m=>{setImpact(null);setLocalTarget(null);setMode(m);}}
+      expand={()=>setExpanded(!expanded)} refresh={refresh}/>
+    {data?.meta&&<GraphStatus meta={data.meta}/>}
+    {busy?<div role="status" className="g-message"><Loader2 className="animate-spin"/>{busy}</div>
+      :!data&&mode==="functions"&&indexStatus?<div className="g-index-error" role="alert">
+        <strong>Function graph unavailable · {indexStatus.freshness.replace(/_/g," ")}</strong>
+        <span>{indexStatus.errors?.[0]||error||"A fresh project index is required before symbol relationships can be shown."}</span>
+        {indexStatus.freshness==="missing"?<span>Restore or reconnect the project source before indexing.</span>:
+          <button className="g-primary" onClick={()=>void refresh(true)}>Retry Indexing</button>}
+      </div>
+      :error&&!data?<div role="alert" className="g-message"><strong>Graph unavailable</strong>{error}
+        {mode==="files"&&<button onClick={()=>void refresh(false)}>Try again</button>}</div>
+      :data?.nodes.length?<>
+        {mode==="functions"&&data.meta?.truncated&&<div className="g-status g-truncated-banner">This bounded function graph is partial. Use local exploration to inspect connections around a symbol.</div>}
+        <GraphCanvas key={`${mode}-${data.meta?.generation}-${data.meta?.symbol_id??"all"}`} mode={mode} data={data}
+          onOpen={onSelectFile} onExplore={explore} onAnalyzeImpact={mode==="functions"?analyze:undefined}
+          impact={impact} impactBusy={impactBusy} impactError={impactError}/>
+      </>:<div className="g-message"><FileStack/><strong>{mode==="functions"?"No indexed functions are available":fileCount===0?"The workspace is empty":"No supported source files"}</strong>
+        {mode==="functions"?"Index supported files to build the function graph.":"Add supported Python, JavaScript, TypeScript or Go files and reindex."}</div>}
   </section>;
 }

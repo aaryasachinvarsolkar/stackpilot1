@@ -618,10 +618,7 @@ export function WorkspaceView({ project, onBack, onOpenSample, onDirtyChange }: 
                   projectId={info?.id ?? name}
                   fileCount={info?.file_count}
                   onRefresh={refresh}
-                  onSelectFile={(p) => {
-                    selectFile(p);
-                    setTab("code");
-                  }}
+                  onSelectFile={(p,line,endLine) => handleOpenFileWithRange(p,line,endLine)}
                 />
               )}
             </div>

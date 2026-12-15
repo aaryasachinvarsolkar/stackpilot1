@@ -207,6 +207,19 @@ export interface GraphNode {
   path: string;
   type: string;
   analyzed?: boolean;
+  project_id?: string;
+  qualified_name?: string | null;
+  kind?: string | null;
+  signature?: string | null;
+  start_line?: number | null;
+  end_line?: number | null;
+  chunk_id?: string | null;
+  distance?: number | null;
+}
+
+export interface GraphSite {
+  path: string; line: number; column: number; binding_slot: number; kind: string;
+  rule: string; language: string; resolver_version: number; import_line?: number | null;
 }
 
 export interface GraphLink {
@@ -215,11 +228,15 @@ export interface GraphLink {
   type: string;
   kinds?: string[];
   site_count?: number;
+  sites?: GraphSite[];
+  sites_truncated?: boolean;
 }
 
 export interface ProjectGraphData {
-  meta?: { freshness: string; generation: number; inventory_only: boolean; truncated: boolean; unresolved_count: number;
-    total_nodes?: number; total_links?: number; inventory_truncated?: boolean };
+  meta?: { level?: "file" | "symbol"; freshness: string; generation: number; inventory_only: boolean; truncated: boolean; unresolved_count: number;
+    total_nodes?: number; total_links?: number; returned_nodes?: number; returned_links?: number; omitted_nodes?: number;
+    omitted_links?: number; inventory_truncated?: boolean; reason_counts?: Record<string, number>; symbol_id?: string | null;
+    depth?: number | null };
   nodes: GraphNode[];
   links: GraphLink[];
   summary: string;
@@ -233,8 +250,31 @@ export async function reindexGraph(id: string, signal?: AbortSignal) {
   return getProjectGraph(id, signal);
 }
 
-export const getProjectGraph = (nameOrId: string, signal?: AbortSignal) =>
-  call<ProjectGraphData>(`${API_BASE_URL}/api/projects/${encodeURIComponent(nameOrId)}/graph`, { signal });
+export const getProjectGraph = (nameOrId: string, signal?: AbortSignal, level: "file" | "symbol" = "file") =>
+  call<ProjectGraphData>(`${API_BASE_URL}/api/projects/${encodeURIComponent(nameOrId)}/graph?level=${level}`
+    + (level === "symbol" ? "&max_nodes=500&max_links=1000" : ""), { signal });
+
+export const getSymbolNeighborhood = (projectId: string, symbolId: string, depth: 1 | 2 = 1, signal?: AbortSignal) =>
+  call<ProjectGraphData>(`${API_BASE_URL}/api/projects/${encodeURIComponent(projectId)}/graph?level=symbol`
+    + `&symbol_id=${encodeURIComponent(symbolId)}&depth=${depth}&max_nodes=500&max_links=1000`, { signal });
+
+export interface ImpactSymbol {
+  symbol_id: string; qualified_name: string; kind: string; path: string; signature?: string | null;
+  start_line: number; end_line: number;
+}
+export interface ImpactDependency extends ImpactSymbol {
+  classification: "direct" | "indirect" | "outgoing"; distance: number; path_ids: string[]; kinds: string[]; evidence: (GraphSite & {source:string;target:string})[];
+}
+export interface FunctionImpact {
+  target: ImpactSymbol; direct: ImpactDependency[]; indirect: ImpactDependency[]; outgoing: ImpactDependency[];
+  affected_files: Record<string,string[]>; generation: number; freshness: "fresh"; kinds: string[];
+  max_depth: number; max_nodes: number; max_sites: number; max_outgoing: number; examined_sites: number;
+  truncated: boolean; limit_reasons: string[]; unresolved_count: number; reason_counts: Record<string,number>; limitations: string[];
+}
+
+export const analyzeFunctionImpact = (projectId: string, symbolId: string, generation: number, signal?: AbortSignal) =>
+  call<FunctionImpact>(`${API_BASE_URL}/api/projects/${encodeURIComponent(projectId)}/impact`
+    + `?symbol_id=${encodeURIComponent(symbolId)}&index_generation=${generation}`, { signal });
 
 /**
  * Create a new project.

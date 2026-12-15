@@ -1,6 +1,6 @@
 import { memo, type CSSProperties } from "react";
 import { BaseEdge, Handle, Position, getSmoothStepPath, type EdgeProps, type Node, type NodeProps } from "@xyflow/react";
-import { Braces, FileCode2, FileJson, CodeXml, Hexagon, type LucideIcon } from "lucide-react";
+import { Braces, FileCode2, FileJson, CodeXml, Hexagon, Boxes, Component, type LucideIcon } from "lucide-react";
 import type { GraphNode } from "@/lib/api";
 
 export type Category = { label: string; color: string; Icon: LucideIcon };
@@ -18,15 +18,28 @@ export function fileCategory(path: string) {
   return Object.hasOwn(languages, ext) ? languages[ext] : fallback;
 }
 
+export function symbolCategory(kind: string | null | undefined) {
+  switch (kind) {
+    case "function": return {label:"Function",color:"#fb923c",Icon:Braces};
+    case "method": return {label:"Method",color:"#fbbf24",Icon:CodeXml};
+    case "class": return {label:"Class",color:"#c084fc",Icon:Component};
+    case "module": return {label:"Module",color:"#60a5fa",Icon:Boxes};
+    default: return {label:kind ? kind.replaceAll("_"," ") : "Symbol",color:"#60a5fa",Icon:FileCode2};
+  }
+}
+
 export type CardNode = Node<{ item: GraphNode; category: Category; active?: boolean; muted?: boolean; match?: boolean }, "card">;
 export const GraphNodeCard = memo(function GraphNodeCard({data}: NodeProps<CardNode>) {
   const {item,category:{label,color,Icon},active,muted,match} = data;
   return <div title={item.path} style={{"--accent":color} as CSSProperties}
     className={["g-card",active && "active",muted && "muted",match && "match"].filter(Boolean).join(" ")}>
     <Handle type="target" position={Position.Left}/>
-    <div className="g-kicker"><Icon size={15}/>{label}<span title="File role estimated from its path">{item.analyzed === false ? "Inventory" : item.type}</span></div>
-    <strong>{item.label}</strong>
-    <code>{item.path.includes("/") ? item.path : "./"+item.path}</code>
+    <div className="g-kicker"><Icon size={15}/>{label}<span>{item.kind ? item.distance != null ? `Depth ${item.distance}` : "Indexed" : item.analyzed === false ? "Inventory" : item.type}</span></div>
+    <strong>{item.qualified_name ?? item.label}</strong>
+    {item.signature && <code className="g-signature" title={item.signature}>{item.signature}</code>}
+    <code className="g-path" title={item.path}>{item.path.includes("/") ? item.path : "./"+item.path}
+      {item.start_line != null && <span> :{item.start_line}{item.end_line != null && item.end_line !== item.start_line ? `–${item.end_line}` : ""}</span>}
+    </code>
     <Handle type="source" position={Position.Right}/>
   </div>;
 });

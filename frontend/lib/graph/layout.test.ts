@@ -1,5 +1,6 @@
 import {describe,expect,it} from "vitest";
-import {connections,HEIGHT,layout,relation,searchFiles,visibleLinks,WIDTH} from "./layout";
+import {connections,graphEntityName,HEIGHT,layout,relation,searchFiles,visibleLinks,WIDTH} from "./layout";
+import {symbolCategory} from "@/components/graph/GraphElements";
 
 const nodes = ["src/orders.py","src/checkout.py","lib/payments.py","tests/payments.py"].map(path=>({
   id:path,path,label:path.split("/")[1],type:"module",
@@ -10,6 +11,10 @@ const graph = {nodes,links,meta,summary:""};
 const ids = nodes.map(n=>n.id);
 
 describe("file graph layout",()=>{
+  it("labels truncation counts according to graph mode",()=>{
+    expect(graphEntityName("files")).toBe("files");
+    expect(graphEntityName("functions")).toBe("symbols");
+  });
   it("keeps real caller direction and is independent of response ordering",()=>{
     const positions = layout(ids,links);
     expect(positions).toEqual(layout([...ids].reverse(),[...links].reverse()));
@@ -24,6 +29,14 @@ describe("file graph layout",()=>{
       expect(Math.abs(a.x-b.x)>=WIDTH || Math.abs(a.y-b.y)>=HEIGHT).toBe(true);
     }));
   });
+  it("keeps larger function cards separated across cycles and disconnected symbols",()=>{
+    const all=Array.from({length:35},(_,i)=>`symbol-${String(i).padStart(2,"0")}`);
+    const edges=all.slice(0,24).map((source,i)=>({source,target:all[i<20?i+1:(i+1)%24]}));
+    const positions=Array.from(layout(all,edges,4,286,126).values());
+    positions.forEach((a,i)=>positions.slice(i+1).forEach(b=>{
+      expect(Math.abs(a.x-b.x)>=286||Math.abs(a.y-b.y)>=126).toBe(true);
+    }));
+  });
   it("places a second caller beside the shared dependency",()=>{
     const points = layout(ids,[...links,{source:ids[3],target:ids[2]}]);
     expect(points.get(ids[3])!.x).toEqual(points.get(ids[1])!.x);
@@ -33,6 +46,21 @@ describe("file graph layout",()=>{
     expect(searchFiles(nodes," PAYMENTS ")).toEqual(nodes.slice(2));
     expect(searchFiles(nodes,"lib/pay")).toEqual([nodes[2]]);
     expect(searchFiles(nodes,"missing")).toEqual([]);
+  });
+  it("searches qualified symbol identities across duplicate simple names",()=>{
+    const duplicateNames=[
+      {id:"a".repeat(64),path:"services/payments.py",label:"process",qualified_name:"payments.process",signature:"def process(amount)",type:"function",kind:"function"},
+      {id:"b".repeat(64),path:"services/refunds.py",label:"process",qualified_name:"refunds.process",signature:"def process(refund)",type:"function",kind:"function"},
+    ];
+    expect(duplicateNames[0].id).not.toBe(duplicateNames[1].id);
+    expect(searchFiles(duplicateNames,"refunds.process")).toEqual([duplicateNames[1]]);
+    expect(searchFiles(duplicateNames,"services/payments")).toEqual([duplicateNames[0]]);
+  });
+  it("uses the symbol category palette for supported entity types",()=>{
+    expect(symbolCategory("function")).toMatchObject({label:"Function",color:"#fb923c"});
+    expect(symbolCategory("method")).toMatchObject({label:"Method",color:"#fbbf24"});
+    expect(symbolCategory("class")).toMatchObject({label:"Class",color:"#c084fc"});
+    expect(symbolCategory("module")).toMatchObject({label:"Module",color:"#60a5fa"});
   });
   it("distinguishes incoming and outgoing dependencies and preserves aggregated kinds",()=>{
     expect(connections(ids[1],links)).toEqual({incoming:[links[0]],outgoing:[links[1]]});
