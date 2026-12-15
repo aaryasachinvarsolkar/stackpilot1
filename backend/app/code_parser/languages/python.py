@@ -109,12 +109,16 @@ def extract_python_symbols_and_imports(
                 if params:
                     if in_class and params.named_children:
                         decorators = [text(c) for c in node.parent.named_children if c.type == "decorator"]
+                        decorator_names = {
+                            value.lstrip("@").split("(", 1)[0].strip()
+                            for value in decorators
+                        }
                         first = params.named_children[0]
                         if first.type == "typed_parameter":
                             first = first.named_children[0]
                         if first.type == "identifier" and (
-                            (text(first) == "self" and not decorators)
-                            or (text(first) == "cls" and decorators == ["@classmethod"])
+                            (text(first) == "self" and not {"classmethod", "staticmethod"} & decorator_names)
+                            or (text(first) == "cls" and "classmethod" in decorator_names)
                         ):
                             receiver = text(first)
                     for param in params.named_children:

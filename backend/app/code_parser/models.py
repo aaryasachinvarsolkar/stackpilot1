@@ -88,6 +88,8 @@ class ImportReference:
     bindings: List[ImportBinding] = field(default_factory=list)
     is_from: bool = False
     column: int = 1
+    is_reexport: bool = False
+    is_commonjs: bool = False
 
 
 @dataclass(frozen=True)

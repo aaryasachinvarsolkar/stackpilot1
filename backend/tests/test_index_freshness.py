@@ -79,10 +79,10 @@ async def test_version_missing_evidence_and_damaged_chunk(async_client, project,
         chunk.content = "wrong"
         await db.commit()
     assert (await index(async_client, project))["files_indexed"] == 1
-    monkeypatch.setattr(index_state, "PARSER_VERSION", 2)
+    monkeypatch.setattr(index_state, "PARSER_VERSION", index_state.PARSER_VERSION + 1)
     result = await index(async_client, project)
     assert result["files_unchanged"] == 0
-    assert (await rows(project))[0].parser_version == 2
+    assert (await rows(project))[0].parser_version == index_state.PARSER_VERSION
 
 
 async def test_add_remove_and_zero_symbols(async_client, project, source):

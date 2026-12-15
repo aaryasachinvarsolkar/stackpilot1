@@ -23,6 +23,59 @@ def extract_typescript_symbols_and_imports(
     text = ev.text
     exports: dict[str, list[str]] = {}
 
+    def literal_module(call):
+        """Return a literal require target; computed paths are deliberately ignored."""
+        if not call or call.type != "call_expression":
+            return None
+        fn = call.child_by_field_name("function")
+        args = call.child_by_field_name("arguments")
+        if not fn or fn.type != "identifier" or text(fn) != "require" or not args:
+            return None
+        values = args.named_children
+        if len(values) != 1 or values[0].type != "string":
+            return None
+        raw = text(values[0])
+        if len(raw) < 2 or raw[0] not in "'\"`" or raw[-1] != raw[0] or "${" in raw:
+            return None
+        return raw[1:-1]
+
+    def read_commonjs(node, scope):
+        """Represent only statically bound CommonJS imports in the shared import contract."""
+        if node.type != "variable_declarator":
+            return False
+        module = literal_module(node.child_by_field_name("value"))
+        if module is None:
+            return False
+        name = node.child_by_field_name("name")
+        specs = []
+        names = []
+        namespace = False
+        if name and name.type == "identifier":
+            names.append(text(name))
+            specs.append(ev.imported(scope, name, "*", text(name)))
+            namespace = True
+        elif name and name.type == "object_pattern":
+            for prop in name.named_children:
+                if prop.type == "shorthand_property_identifier_pattern":
+                    imported = local = text(prop)
+                    bind_node = prop
+                elif prop.type == "pair_pattern":
+                    key, value = prop.child_by_field_name("key"), prop.child_by_field_name("value")
+                    if not key or key.type not in ("property_identifier", "identifier") or not value or value.type != "identifier":
+                        continue
+                    imported, local, bind_node = text(key), text(value), value
+                else:
+                    continue
+                names.append(imported)
+                specs.append(ev.imported(scope, bind_node, imported, local))
+        if not specs:
+            return False
+        call = node.child_by_field_name("value")
+        imports.append(ImportReference(module, names, namespace, names[0] if namespace else None,
+                                       position(call)[0], scope_key=scope, bindings=specs,
+                                       column=position(call)[1], is_commonjs=True))
+        return True
+
     def read_import(node, scope):
         module = text(node.child_by_field_name("source")).strip("'\"")
         type_only = _has_token(node, "type")
@@ -69,8 +122,31 @@ def extract_typescript_symbols_and_imports(
             read_import(node, scope)
             return
         if kind == "export_statement":
-            if node.child_by_field_name("source") or _has_token(node, "type"):
-                return  # no re-export chasing
+            source = node.child_by_field_name("source")
+            if _has_token(node, "type"):
+                return
+            if source:
+                clause = next((n for n in node.named_children if n.type == "export_clause"), None)
+                if clause:
+                    specs = []
+                    names = []
+                    for spec in clause.named_children:
+                        imported = spec.child_by_field_name("name")
+                        exported = spec.child_by_field_name("alias") or imported
+                        if imported and exported and not _has_token(spec, "type"):
+                            specs.append(ev.imported(scope, exported, text(imported), text(exported)))
+                            names.append(text(imported))
+                    if specs:
+                        imports.append(ImportReference(
+                            text(source).strip("'\""), names, line_number=position(node)[0],
+                            scope_key=scope, bindings=specs, column=position(node)[1], is_reexport=True,
+                        ))
+                elif any(c.type == "*" for c in node.children):
+                    imports.append(ImportReference(
+                        text(source).strip("'\""), ["*"], is_wildcard=True, line_number=position(node)[0],
+                        scope_key=scope, column=position(node)[1], is_reexport=True,
+                    ))
+                return
             default = _has_token(node, "default")
             for part in node.named_children:
                 if part.type == "export_clause":
@@ -95,12 +171,40 @@ def extract_typescript_symbols_and_imports(
                 bool(target) and target.startswith("this.") and not this_known
             )
             ev.call(node, scope, scope, dynamic=uncertain)
+        if kind in ("assignment_expression", "augmented_assignment_expression"):
+            left = node.child_by_field_name("left")
+            right = node.child_by_field_name("right")
+            destination = ev.target(left)
+            if destination and right and right.type in ("identifier", "member_expression", "object"):
+                if destination.startswith("exports."):
+                    exports.setdefault(text(right), []).append(destination.split(".", 1)[1])
+                elif destination == "module.exports":
+                    if right.type == "object":
+                        for prop in right.named_children:
+                            if prop.type == "shorthand_property_identifier":
+                                exports.setdefault(text(prop), []).append(text(prop))
+                            elif prop.type == "pair":
+                                key = prop.child_by_field_name("key")
+                                value = prop.child_by_field_name("value")
+                                if (key and key.type in ("property_identifier", "string") and value
+                                        and value.type == "identifier"):
+                                    public = text(key).strip("'\"")
+                                    exports.setdefault(text(value), []).append(public)
+                    elif right.type == "identifier":
+                        exports.setdefault(text(right), []).append("default")
         if kind == "catch_clause":
             bind_pattern(node.child_by_field_name("parameter"), scope, "local")
         if kind in ("assignment_expression", "augmented_assignment_expression", "for_in_statement"):
             bind_pattern(node.child_by_field_name("left"), scope, "local")
 
         variable = kind == "variable_declarator"
+        if variable and read_commonjs(node, scope):
+            # Keep the binding visible to the resolver but do not misclassify the
+            # require call as a function dependency.
+            for child in node.named_children:
+                if child.type != "call_expression":
+                    visit(child, scope, this_known)
+            return
         field = kind in ("public_field_definition", "field_definition")
         method = kind == "method_definition" or field
         class_decl = kind in ("class_declaration", "abstract_class_declaration")
@@ -178,6 +282,20 @@ def extract_typescript_symbols_and_imports(
             visit(child, scope, this_known)
 
     visit(root_node)
+    # A local/parameter binding named `require` shadows Node's loader throughout
+    # its lexical scope, including references that precede the declaration.
+    shadowed_require_scopes = {
+        binding.scope_key for binding in ev.bindings if binding.name == "require"
+    }
+
+    def require_is_shadowed(scope):
+        while scope != MODULE_NAME:
+            if scope in shadowed_require_scopes:
+                return True
+            scope = scope.rsplit(".", 1)[0] if "." in scope else MODULE_NAME
+        return MODULE_NAME in shadowed_require_scopes
+
+    imports[:] = [imp for imp in imports if not (imp.is_commonjs and require_is_shadowed(imp.scope_key))]
     for i, symbol in enumerate(symbols):
         if symbol.scope_key == MODULE_NAME and symbol.name in exports:
             names = tuple(dict.fromkeys(exports[symbol.name]))

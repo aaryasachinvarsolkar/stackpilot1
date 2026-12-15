@@ -37,6 +37,7 @@ class Inventory:
         self.bindings = defaultdict(list)
         self.imports = defaultdict(list)
         self.exports = defaultdict(list)
+        self.reexports = defaultdict(list)
         self.packages = defaultdict(list)
         self.wildcards = set()
         self.nodes = []
@@ -70,6 +71,12 @@ class Inventory:
                 self.bindings[path, b["scope_key"], b["name"]].append(b["kind"])
             for imp in data["imports"]:
                 scope = imp["scope_key"]
+                if imp.get("is_reexport"):
+                    for spec in imp["bindings"]:
+                        if spec["imported_name"] == "*":
+                            self.wildcards.add((path, scope))
+                        else:
+                            self.reexports[path, spec["bound_name"]].append((imp, spec))
                 if imp["is_wildcard"] and not imp["bindings"]:
                     self.wildcards.add((path, scope))
                 for spec in imp["bindings"]:
@@ -152,7 +159,7 @@ class Inventory:
         return only([p for p in candidates if p in self.files and self.files[p]["language"] in JS],
                     "missing_module")
 
-    def imported(self, path, imp, spec, member=None):
+    def imported(self, path, imp, spec, member=None, _seen=None):
         if imp["type_only"] or (spec and spec["type_only"]):
             raise Unresolved("unsupported")
         lang = self.files[path]["language"]
@@ -170,7 +177,18 @@ class Inventory:
                 raise Unresolved("unsupported")
             if not member and original in (None, "*"):
                 return self.definition(module, MODULE_NAME)
-            symbol = only(self.exports[module, member or original])
+            public_name = member or original
+            exports = self.exports[module, public_name]
+            if exports:
+                symbol = only(exports)
+            else:
+                seen = set() if _seen is None else _seen
+                key = (module, public_name)
+                if key in seen:
+                    raise Unresolved("ambiguous")
+                seen.add(key)
+                forwarded = only(self.reexports[module, public_name], "unsupported")
+                return self.imported(module, *forwarded, _seen=seen)
             if symbol["kind"] in ("interface", "type_def"):
                 raise Unresolved("unsupported")
             return self.checked(module, symbol)

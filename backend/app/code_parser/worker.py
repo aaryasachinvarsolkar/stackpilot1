@@ -459,7 +459,7 @@ def _validate_parsed_file(payload: dict, expected_language: str):
                 or any(not isinstance(value, str) for value in symbol["export_names"])):
             raise ValueError("invalid_symbol")
     import_keys = {"module", "names", "is_wildcard", "alias", "line_number", "scope_key",
-                   "relative_level", "type_only", "bindings", "is_from", "column"}
+                   "relative_level", "type_only", "bindings", "is_from", "column", "is_reexport", "is_commonjs"}
     binding_keys = {"imported_name", "bound_name", "type_only", "line_number", "column"}
     for reference in payload["imports"]:
         if (not isinstance(reference, dict) or set(reference) != import_keys
@@ -471,7 +471,9 @@ def _validate_parsed_file(payload: dict, expected_language: str):
                 or type(reference["line_number"]) is not int or reference["line_number"] < 1
                 or type(reference["column"]) is not int or reference["column"] < 1
                 or type(reference["relative_level"]) is not int or reference["relative_level"] < 0
-                or any(type(reference[key]) is not bool for key in ("is_wildcard", "type_only", "is_from"))
+                or any(type(reference[key]) is not bool for key in (
+                    "is_wildcard", "type_only", "is_from", "is_reexport", "is_commonjs"
+                ))
                 or not isinstance(reference["bindings"], list)):
             raise ValueError("invalid_import")
         for binding in reference["bindings"]:

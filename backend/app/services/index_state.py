@@ -10,9 +10,9 @@ from app.models import (
     FileEvidence, Project, ProjectIndexFileCoverage, ProjectIndexState, SymbolEdge, SymbolNode,
 )
 
-PARSER_VERSION = 1
-RESOLVER_VERSION = 1
-SCHEMA_VERSION = 1
+PARSER_VERSION = 4
+RESOLVER_VERSION = 2
+SCHEMA_VERSION = 3
 _LOCKS: dict[str, asyncio.Lock] = {}
 
 

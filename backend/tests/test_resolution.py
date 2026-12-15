@@ -235,10 +235,11 @@ async def test_unchanged_callers_rebind_and_projects_are_isolated(tmp_path, asyn
     await index(async_client, p)
     assert await inspect_graph(p) == (nodes, edges)
     assert await inspect_graph(q) == before
-    monkeypatch.setattr(index_state, "RESOLVER_VERSION", 2)
+    next_resolver_version = index_state.RESOLVER_VERSION + 1
+    monkeypatch.setattr(index_state, "RESOLVER_VERSION", next_resolver_version)
     assert (await status(async_client, p))["freshness"] == "needs_reindex"
     result = await index(async_client, p)
-    assert (result["files_indexed"], result["resolver_version"], result["generation"]) == (0, 2, 5)
+    assert (result["files_indexed"], result["resolver_version"], result["generation"]) == (0, next_resolver_version, 5)
     assert (await rows(p, "a.py"))[1][0].id == original
     assert await inspect_graph(p) == (nodes, edges)
 
@@ -333,6 +334,75 @@ async def test_js_explicit_extension_and_export_alias(tmp_path, async_client):
     _, edges = await inspect_graph(p)
     assert ("main.ts:<module>", "calls", "lib.mjs:run", 2, 1, 0, "explicit_import") in edges
     assert ("lib.mjs:run", "calls", "lib.mjs:run", 1, 19, 0, "lexical") in edges
+
+
+async def test_javascript_commonjs_static_require_and_exports(tmp_path, async_client):
+    p = await workspace(tmp_path / "commonjs", {
+        "main.cjs": "const {work: run} = require('./lib');\nconst lib = require('./lib');\nrun(); lib.other();",
+        "lib.js": "function work() {}\nfunction other() {}\nmodule.exports = {work, other};",
+        "alias.js": "function work() {} exports.run = work;",
+        "use.js": "const {run} = require('./alias'); run();",
+    })
+    await index(async_client, p)
+    _, edges = await inspect_graph(p)
+    calls = {edge for edge in edges if edge[1] == "calls"}
+    assert calls == {
+        ("main.cjs:<module>", "calls", "lib.js:work", 3, 1, 0, "explicit_import"),
+        ("main.cjs:<module>", "calls", "lib.js:other", 3, 8, 0, "explicit_import"),
+        ("use.js:<module>", "calls", "alias.js:work", 1, 35, 0, "explicit_import"),
+    }
+    response = await async_client.get(
+        f"/api/projects/{p['id']}/graph", params={"level": "symbol", "max_nodes": 100, "max_links": 100}
+    )
+    assert response.status_code == 200
+    graph = response.json()
+    graph_nodes = {node["id"]: (node["path"], node["qualified_name"]) for node in graph["nodes"]}
+    graph_calls = {
+        (graph_nodes[edge["source"]], graph_nodes[edge["target"]])
+        for edge in graph["links"] if edge["type"] == "calls"
+    }
+    assert graph_calls == {(tuple(edge[0].split(":")), tuple(edge[2].split(":"))) for edge in calls}
+
+
+async def test_commonjs_dynamic_require_stays_unresolved(tmp_path, async_client):
+    p = await workspace(tmp_path / "dynamic-require", {
+        "main.js": "const mod = require(moduleName); mod.run();",
+        "lib.js": "function run() {} module.exports = {run};",
+    })
+    await index(async_client, p)
+    nodes, edges = await inspect_graph(p)
+    assert any(value.endswith(":run") for value in nodes.values())
+    assert not edges
+    evidence, _ = await rows(p, "main.js")
+    assert any(item["reason"] in {"dynamic", "unsupported"} for item in evidence.evidence["unresolved"])
+
+
+@pytest.mark.parametrize("main", [
+    "function run(require) { const mod = require('./lib'); mod.work(); }",
+    "const mod = require('./lib'); function require(path) { return path; } mod.work();",
+])
+async def test_shadowed_commonjs_require_is_not_resolved(tmp_path, async_client, main):
+    p = await workspace(tmp_path / "shadowed-require", {
+        "main.js": main,
+        "lib.js": "export function work() {}",
+    })
+    await index(async_client, p)
+    _, edges = await inspect_graph(p)
+    assert not edges
+
+
+async def test_typescript_named_reexport_resolves_through_barrel(tmp_path, async_client):
+    p = await workspace(tmp_path / "reexport", {
+        "main.ts": "import {publicRun as run} from './barrel'; run();",
+        "barrel.ts": "export {run as publicRun} from './impl';",
+        "impl.ts": "export function run() {}",
+    })
+    await index(async_client, p)
+    _, edges = await inspect_graph(p)
+    assert {edge for edge in edges if edge[1] == "calls"} == {
+        ("main.ts:<module>", "calls", "impl.ts:run", 1, 44, 0, "explicit_import"),
+    }
+    assert ("barrel.ts:<module>", "imports", "impl.ts:run", 1, 16, 0, "import_binding") in edges
 
 
 async def test_distinct_side_effect_imports(tmp_path, async_client):

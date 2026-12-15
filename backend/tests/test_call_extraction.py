@@ -31,6 +31,20 @@ def test_legacy_positional_constructors():
     assert symbol.docstring == "docs" and ref.names == ["call"]
 
 
+def test_python_stacked_classmethod_decorators_keep_receiver_evidence():
+    result = parsed("""class C:
+    @cache
+    @classmethod
+    def build(cls):
+        cls.run()
+    def run(self):
+        pass
+""")
+    build = next(symbol for symbol in result.symbols if symbol.name == "build")
+    assert build.receiver_name == "cls"
+    assert sites(result) == [("C.build", "run", "cls", 5, 9, "member")]
+
+
 @pytest.mark.parametrize("language,path,source", [
     ("python", "a.py", b"import lib\ndef f(): lib.run()"),
     ("typescript", "a.ts", b"import lib from 'lib'; function f() { lib.run(); }"),
@@ -199,7 +213,10 @@ export { unknown } from './other';
 """, "a.ts")
     assert result.imports[0].type_only and result.imports[0].bindings[0].type_only
     assert [s.type_only for s in result.imports[1].bindings] == [True, False]
-    assert bindings(result, MODULE_NAME) == {("run", "overload"), ("run", "function"), ("read", "import")}
+    assert bindings(result, MODULE_NAME) == {
+        ("run", "overload"), ("run", "function"), ("read", "import"), ("unknown", "import")
+    }
+    assert result.imports[-1].is_reexport
     assert bindings(result, "run") == {("x", "parameter")}
     assert result.symbols[0].export_names == ("execute",)
     assert sites(result) == [("run", "read", None, 4, 27, "direct")]
