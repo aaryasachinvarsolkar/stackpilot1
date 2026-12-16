@@ -7,6 +7,8 @@ import { expandToSymbol, groupLabelForId, type GroupingMode, type ViewNode } fro
 import { markedPath, withAnalysis } from "@/lib/graph/analysis";
 import { AnalysisPanel, useAnalysis } from "./AnalysisPanel";
 import { RelationshipEdge } from "./GraphElements";
+import { SystemArchitectureDiagram } from "./SystemArchitectureDiagram";
+import { architectureSummary, systemOverview, moduleArchitecture, focusedModuleData, architectureInspector, architectureColor } from "@/lib/graph/systemArchitecture";
 
 type Props = {
   projectId:string; data:ProjectGraphData; controls:ComponentType<{reset:()=>void}>;
@@ -14,7 +16,7 @@ type Props = {
   onExplore?:(id:string)=>void; onResetOverview?:()=>void;
 };
 type Card = Node<{item:ViewNode; color:string; members:GraphNode[]; internal:number; muted?:boolean;
-  active?:boolean; mark?:string; expand:()=>void}, "architecture">;
+  active?:boolean; mark?:string; external?:boolean; expand:()=>void}, "architecture">;
 const icons = {Frontend:Globe, API:Workflow, Backend:Braces, "Modules & models":Boxes, Database};
 const fitOptions={padding:{top:"65px", bottom:"115px", x:"4%"}, maxZoom:1.12} as const;
 
@@ -23,12 +25,12 @@ function ArchitectureCard({data}:NodeProps<Card>) {
   const group=item.group;
   const Icon=group?Layers:icons[family(item.type)];
   const reason=members.find(n=>n.unresolved?.length)?.unresolved?.[0].reason;
-  return <div className={["g-card a-card",active?"active":"",muted?"muted":""].join(" ")}
+  return <div className={["g-card a-card",active?"active":"",muted?"muted":"",data.external?"a-external":""].join(" ")}
       style={{"--accent":color} as CSSProperties} title={item.label+" | "+item.path}>
     <Handle type="target" position={Position.Left}/>
     {data.mark&&<div className="a-mark" data-mark={data.mark}>{data.mark}</div>}
-    <div className="g-kicker"><Icon size={16}/>{readable(group?.kind??item.type)}
-      <span>{group?group.memberIds.length+" cards":item.fact?.framework??item.fact?.classification_basis}</span></div>
+    <div className="g-kicker"><Icon size={16}/>{readable(group?.kind ?? item.type)}
+      <span>{group ? group.memberIds.length+" cards" : item.fact?.framework ?? item.fact?.classification_basis}</span></div>
     <strong>{item.label}</strong>
     <code>{item.path}{item.start_line?" #"+item.start_line:""}</code>
     {group?<div className="a-sub">{data.internal} internal relationships
@@ -53,20 +55,41 @@ export function ArchitectureView({projectId,data:overview,controls:Controls,onOp
   const surface=useRef<HTMLDivElement>(null);
   const [filter,setFilter]=useState("all");
   const [grouping,setGrouping]=useState<GroupingMode>("auto");
+  const [level,setLevel]=useState<"overview"|"modules"|"detailed">("overview");
+  const [showSummary,setShowSummary]=useState(false);
+  const [moduleLayer,setModuleLayer]=useState<string>();
+  const [focusedModule,setFocusedModule]=useState<string>();
+  const projectKey=useRef(projectId);
+  useEffect(()=>{if(projectKey.current!==projectId){projectKey.current=projectId;setLevel("overview");setModuleLayer(undefined);setFocusedModule(undefined);select(null);pick([]);setExpanded(new Set());}},[projectId]);
   const [expanded,setExpanded]=useState(new Set<string>());
   const [query,setQuery]=useState("");
   const [remote,setRemote]=useState<GraphNode[]>([]);
-  const [selected,select]=useState<string|null>(meta.entity_id??null);
+  const [selected,select]=useState<string|null>(meta.entity_id ?? null);
   const [picked,pick]=useState<GraphLink[]>([]);
   const [jump,setJump]=useState("");
   const analysis=useAnalysis(projectId,meta.generation,meta.freshness,selected);
   const result=analysis.result;
   const data=useMemo(()=>withAnalysis(overview,result),[overview,result]);
-  const model=useMemo(()=>architectureView(data,result?"all":filter,result?"symbols":grouping,expanded),
-    [data,result,filter,grouping,expanded]);
+  const summary=useMemo(()=>architectureSummary(data),[data]);
+  const overviewProjection=useMemo(()=>systemOverview(data),[data]);
+  const moduleProjection=useMemo(()=>moduleArchitecture(data,moduleLayer),[data,moduleLayer]);
+  const projectedGroups=level==="modules"?moduleProjection.groups:overviewProjection.groups;
+  const projectedConnections=level==="modules"?moduleProjection.connections:overviewProjection.connections;
+  const overviewData=useMemo<ProjectGraphData>(()=>{
+    const nodes:GraphNode[]=projectedGroups.map(g=>({id:g.id,label:g.label,path:("path" in g?String(g.path):"Project architecture"),type:"module",kind:"module",start_line:null,end_line:null,
+      fact:{entity_id:g.id,symbol_id:g.id,category:"module",display_name:g.label,source_path:"Project architecture",start_line:0,end_line:0,generation:meta.generation,framework:g.technologies.join(", ")||null,classification_basis:"structural",evidence:`${g.count} verified entities`,metadata:{role:g.role,count:String(g.count),technologies:g.technologies.join(", ")}}}));
+    const links:GraphLink[]=projectedConnections.flatMap(c=>c.evidence.slice(0,1).map(e=>({source:c.source,target:c.target,type:`${c.types.map(readable).join(" + ")} | ${c.count}`,relationship:e.relationship,relationship_count:c.count})));
+    return {...data,nodes,links,summary:`${nodes.length} supported architecture roles`};
+  },[projectedGroups,projectedConnections,data,meta.generation]);
+  const focused=useMemo(()=>!focusedModule||level!=="detailed"?data:focusedModuleData(data,focusedModule,moduleProjection),[data,focusedModule,level,moduleProjection]);
+  const displayData=!result&&level==="overview"?overviewData:!result&&level==="modules"?overviewData:focused;
+  const effectiveGrouping:GroupingMode=result||level==="detailed"||level==="modules"?"symbols":grouping;
+  const model=useMemo(()=>architectureView(displayData,result?"all":filter,effectiveGrouping,expanded),
+    [displayData,result,filter,effectiveGrouping,expanded]);
   const lookup=useMemo(()=>new Map(data.nodes.map(n=>[n.id,n])),[data]);
-  const selectedId=selected && (model.owners.get(selected)??selected);
+  const selectedId=selected && (model.owners.get(selected) ?? selected);
   const chosen=picked.length?undefined:model.nodes.find(n=>n.id===selectedId);
+  const groupInfo=chosen&&chosen.fact?.metadata.role?architectureInspector(data,chosen.id,level==="overview"?"overview":"modules"):undefined;
   const kinds=useMemo(()=>Array.from(new Set(data.nodes.map(n=>n.type))).sort(),[data]);
   const clear=()=>{analysis.setMode(undefined);select(null);pick([]);setQuery("");};
   function toggle(id:string) {
@@ -76,9 +99,9 @@ export function ArchitectureView({projectId,data:overview,controls:Controls,onOp
   const initial=useMemo(()=>model.nodes.map<Card>(item=>({
     id:item.id,type:"architecture",width:cardWidth,height:cardHeight,position:model.positions.get(item.id)!,
     ariaLabel:readable(item.type)+" "+item.label,
-    data:{item,color:palette[family(item.type)],members:model.facts.get(item.id)??[],
-      internal:model.internal.get(item.id)?.length??0,expand:()=>toggle(item.id)}
-  })),[model]);
+      data:{item,color:level==="overview"&&!result?architectureColor(item.fact?.metadata.role ?? "Modules"):palette[family(item.type)],members:model.facts.get(item.id) ?? [],external:!!focusedModule&&level==="detailed"&&!moduleProjection.groups.find(g=>g.id===focusedModule)?.entityIds.includes(item.id),
+      internal:model.internal.get(item.id)?.length ?? 0,expand:()=>toggle(item.id)}
+  })),[model,level,result]);
   const [nodes,setNodes,onNodesChange]=useNodesState(initial);
   useEffect(()=>{
     setNodes(initial);
@@ -110,11 +133,11 @@ export function ArchitectureView({projectId,data:overview,controls:Controls,onOp
     return ()=>{clearTimeout(timer);c.abort();};
   },[term,meta.truncated,meta.entity_id,meta.generation,projectId]);
   const matches=[...data.nodes,...remote.filter(n=>!lookup.has(n.id))].filter(n=>
-    (filter==="all"||filter===n.type)&&[n.label,n.type,readable(n.type),n.path,n.fact?.framework??""].some(v=>v.toLowerCase().includes(term)));
+    (filter==="all"||filter===n.type)&&[n.label,n.type,readable(n.type),n.path,n.fact?.framework ?? ""].some(v=>v.toLowerCase().includes(term)));
   function choose(id:string) {
     clear();
     if(result&&!overview.nodes.some(n=>n.id===id)){onExplore?.(id);return;}
-    const card=model.cards.find(n=>n.id===(model.owners.get(id)??id));
+    const card=model.cards.find(n=>n.id===(model.owners.get(id) ?? id));
     if(!card){onExplore?.(id);return;}
     if(model.owner(card.id)!==card.id)setExpanded(expandToSymbol(expanded,card,model.cards));
     select(card.id);setJump(card.id);
@@ -160,16 +183,24 @@ export function ArchitectureView({projectId,data:overview,controls:Controls,onOp
     if(e.key==="Escape"&&(selected||picked.length||query)){e.preventDefault();clear();}
   }}>
     <div className="g-surface" ref={surface}>
-      <ReactFlow nodes={painted} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
+      {!result&&level==="overview"?<SystemArchitectureDiagram projection={overviewProjection} onSelect={id=>{setModuleLayer(overviewProjection.groups.find(g=>g.id===id)?.role);setLevel("modules");setExpanded(new Set());select(null);}}/>:<ReactFlow nodes={painted} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
         onNodesChange={onNodesChange} minZoom={.015} maxZoom={2.5} fitView fitViewOptions={fitOptions}
         nodesConnectable={false} nodesDraggable deleteKeyCode={null}
-        onNodeClick={(_,node)=>{if(result&&node.id!==selectedId)choose(node.id);else{clear();select(node.id===selectedId?null:node.id);}}}
+        onNodeClick={(_,node)=>{if(!result&&(level==="overview"||level==="modules")){if(level==="overview"){setModuleLayer(node.data.item.fact?.metadata.role);setLevel("modules");setExpanded(new Set());select(null);}else{setFocusedModule(node.id);setLevel("detailed");setModuleLayer(node.data.item.fact?.metadata.role);select(null);}return;}if(result&&node.id!==selectedId)choose(node.id);else{clear();select(node.id===selectedId?null:node.id);}}}
         onEdgeClick={(_,edge)=>{if(!result)clear();pick(edge.data!.items);}} onPaneClick={clear}>
         <Background gap={24} color="#30405a" size={1.2}/>
         <MiniMap<Card> pannable zoomable ariaLabel="Architecture minimap" style={{width:155,height:92}}
           nodeColor={node=>node.data.color} maskColor="rgba(4,8,20,.67)" maskStrokeColor="#899cff" maskStrokeWidth={2}/>
-      </ReactFlow>
+      </ReactFlow>}
       <div className="g-search a-search">
+        <div className="a-levels" aria-label="Architecture detail level">
+          {([["overview","System overview"],["modules","Module architecture"],["detailed","Detailed architecture"]] as const).map(([id,label])=><button key={id} aria-pressed={level===id} onClick={()=>{clear();setLevel(id);if(id!=="detailed")setFocusedModule(undefined);if(id==="overview")setModuleLayer(undefined);setExpanded(new Set());}}>{label}</button>)}
+          {level!=="overview"&&<button onClick={()=>{setLevel("overview");setModuleLayer(undefined);setExpanded(new Set());select(null);}}>Overview</button>}
+          {level==="modules"&&moduleLayer&&<span>{moduleLayer}</span>}
+          {level==="detailed"&&focusedModule&&<button onClick={()=>{setLevel("modules");setFocusedModule(undefined);select(null);}}>‹ {moduleProjection.groups.find(g=>g.id===focusedModule)?.label ?? "Module"}</button>}
+        </div>
+        <div className="a-stats" aria-label="Architecture statistics"><span>{data.nodes.length} facts</span><span>{summary.modules.length} modules</span><span>{summary.links.length} relationships</span><button aria-expanded={showSummary} onClick={()=>setShowSummary(v=>!v)}>Project summary <span aria-hidden="true">{showSummary?"⌃":"⌄"}</span></button></div>
+        {showSummary&&<section className="a-summary"><strong>How this project works</strong><p>{summary.text}</p><div>{summary.layers.map(k=><span key={k}>{k} · {summary.counts.get(k)}</span>)}</div></section>}
         <label><Search size={15}/><input aria-label="Search architecture" placeholder="Find entity, endpoint or path" maxLength={256}
           value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&matches.length)choose(matches[0].id);}}/>
           {query&&<button aria-label="Clear search" onClick={()=>setQuery("")}><X size={14}/></button>}</label>
@@ -177,7 +208,7 @@ export function ArchitectureView({projectId,data:overview,controls:Controls,onOp
           <select aria-label="Architecture category" disabled={!!result} value={result?"all":filter} onChange={e=>{clear();setFilter(e.target.value);}}>
             <option value="all">All categories</option>{kinds.map(k=><option key={k} value={k}>{readable(k)}</option>)}
           </select>
-          <select aria-label="Architecture grouping" disabled={!!result} value={result?"symbols":grouping} onChange={e=>{clear();setExpanded(new Set());setGrouping(e.target.value as GroupingMode);}}>
+          <select aria-label="Architecture grouping" disabled={!!result||level!=="overview"} value={result||level==="detailed"?"symbols":level==="modules"?"file":grouping} onChange={e=>{clear();setExpanded(new Set());setGrouping(e.target.value as GroupingMode);}}>
             <option value="auto">Automatic grouping</option><option value="directory">Directories</option>
             <option value="file">Modules / files</option><option value="symbols">Individual cards</option>
           </select>
@@ -191,12 +222,20 @@ export function ArchitectureView({projectId,data:overview,controls:Controls,onOp
       </div>
       <Controls reset={()=>{clear();setNodes(initial);requestAnimationFrame(()=>void fitView(fitOptions));}}/>
     </div>
-    {(chosen||picked.length>0)&&<aside key={chosen?.id??"edge"} className={"g-inspector a-inspector"+(analysis.mode?" a-analyzing":"")} aria-label="Architecture inspector">
+    {(chosen||picked.length>0)&&<aside key={chosen?.id ?? "edge"} className={"g-inspector a-inspector"+(analysis.mode?" a-analyzing":"")} aria-label="Architecture inspector">
       <header><strong>{chosen?"Entity inspector":"Relationship evidence"}</strong><button aria-label="Close inspector" onClick={clear}><X size={16}/></button></header>
       <small>{meta.freshness} &middot; Generation {meta.generation} &middot; {meta.coverage?.successfully_indexed_files}/{meta.coverage?.eligible_files} files indexed</small>
       {picked.map(evidence)}
       {chosen&&<>
         <h3>{chosen.label}</h3>
+        {groupInfo&&<section className="a-proof"><strong>{groupInfo.role} layer · {groupInfo.count} unique entities</strong>
+          <small>Verified source files · {groupInfo.files.length}</small>{groupInfo.files.slice(0,12).map(path=><code key={path}>{path}</code>)}
+          <small>Contained entities · {groupInfo.members.length}</small>{groupInfo.members.slice(0,30).map(n=><button key={n.id} onClick={()=>choose(n.id)}>{readable(n.type)} · {n.label}</button>)}
+          <small>Verified relationships · {groupInfo.internal.length} internal · {groupInfo.incoming.length} incoming · {groupInfo.outgoing.length} outgoing</small>
+          {groupInfo.convention>0&&<small>{groupInfo.convention} convention-based classifications</small>}
+          {groupInfo.partial&&<div className="a-warning">Coverage is partial or truncated. Counts include loaded evidence only.</div>}
+          {[...groupInfo.incoming,...groupInfo.outgoing,...groupInfo.internal].slice(0,20).map(evidence)}
+        </section>}
         {chosen.group?<section>
           <button className="g-primary" onClick={()=>toggle(chosen.id)}>Expand {chosen.group.kind}</button>
           {chosen.group.memberIds.map(id=><button key={id} onClick={()=>choose(id)}>{lookup.get(id)?.label}</button>)}
@@ -206,7 +245,7 @@ export function ArchitectureView({projectId,data:overview,controls:Controls,onOp
           {model.facts.get(chosen.id)?.map(node=>{
             const f=node.fact!;
             return <section key={node.id} className="a-proof">
-              <strong style={{color:palette[family(node.type)]}}>{readable(node.type)} &middot; {f.framework??"Declaration"}</strong>
+              <strong style={{color:palette[family(node.type)]}}>{readable(node.type)} &middot; {f.framework ?? "Declaration"}</strong>
               <small>{f.classification_basis} &middot; {f.evidence}</small>
               {node.label!==chosen.label&&<div>{node.label}</div>}
               {Object.entries(f.metadata).map(([key,value])=>value&&<div key={key}>{key} &middot; {value}</div>)}

@@ -136,6 +136,11 @@ async def test_unseen_project_shapes_are_imported_and_indexed_generically(async_
         source = await async_client.get(f"/api/projects/{project_id}/files/content", params={"path": path})
         assert source.status_code == 200
         assert (await async_client.get(f"/api/projects/{project_id}/index/status")).json()["generation"] == 1
+        architecture = await async_client.get(f"/api/projects/{project_id}/architecture")
+        assert architecture.status_code == 200, architecture.text
+        architecture_graph = architecture.json()
+        assert architecture_graph["meta"]["generation"] == 1
+        assert architecture_graph["meta"]["freshness"] == status["freshness"]
         assert project["id"]
         expected_calls = {
             "python": [("main.py", "main", "services.py", "submit"),
