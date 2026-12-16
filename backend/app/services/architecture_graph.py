@@ -37,14 +37,7 @@ def overview_order(scope, facts):
             queues.append(files)
 
 
-async def architecture_graph(db, project, center, depth, max_nodes, max_links, query):
-    pid = project.id
-    freshness = await index_state.check_freshness(project, db, persist=False)
-    state = await db.get(ProjectIndexState, pid)
-    if not state or freshness not in ("fresh", "partial"):
-        raise HTTPException(409, detail=dict(code="index_not_fresh", freshness=freshness))
-    generation = state.generation
-    coverage = state.diagnostics.get("coverage")
+async def published_evidence(db, pid, generation):
     c = ProjectIndexFileCoverage
     stored = FileEvidence.evidence
     statement = (select(stored["architecture_entities"], stored["architecture_relationships"],
@@ -68,6 +61,18 @@ async def architecture_graph(db, project, center, depth, max_nodes, max_links, q
             if issue["generation"] == generation:
                 issues[issue["source_id"]].append(issue)
     links = [e for e in links if e["source_id"] in facts and e["target_id"] in facts]
+    return facts, links, issues
+
+
+async def architecture_graph(db, project, center, depth, max_nodes, max_links, query):
+    pid = project.id
+    freshness = await index_state.check_freshness(project, db, persist=False)
+    state = await db.get(ProjectIndexState, pid)
+    if not state or freshness not in ("fresh", "partial"):
+        raise HTTPException(409, detail=dict(code="index_not_fresh", freshness=freshness))
+    generation = state.generation
+    coverage = state.diagnostics.get("coverage")
+    facts, links, issues = await published_evidence(db, pid, generation)
     if center and center not in facts:
         raise HTTPException(404, detail={"code": "entity_not_found"})
     distance = neighborhood(center, depth, links) if center else {}

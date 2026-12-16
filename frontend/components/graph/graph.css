@@ -141,3 +141,32 @@
 .a-proof svg { display:inline; }
 .a-view .react-flow__edge-text { pointer-events:all; cursor:pointer; }
 .a-view .react-flow__edge-textbg { pointer-events:all; cursor:pointer; }
+
+/* Directed architecture analysis */
+.a-view .a-mark { position:absolute; top:-21px; left:4px; padding:2px 9px; border-radius:5px;
+  font-size:11px; letter-spacing:.5px; font-weight:700; color:#0a1222; background:#a5b4fc; }
+.a-mark[data-mark="Direct"] { background:#fbbf24; }
+.a-mark[data-mark="Indirect"] { background:#c4b5fd; }
+.a-mark[data-mark="Flow"] { background:#65dffa; }
+.a-inspector.a-analyzing { width:365px; scrollbar-color:#3b506e #0d1526; }
+.a-analyzing h3 { margin:10px 0; }
+.a-analysis { padding:8px 0; }
+.a-analysis .a-warning { white-space:normal; padding:6px 0; }
+.a-analysis>strong,.a-rules>strong { display:block; font-size:13px; color:#e2eaff; margin:12px 0 3px; }
+.a-analysis small { display:block; font-size:11px; }
+.a-actions,.a-counts,.a-depth { display:flex; align-items:center; gap:6px; }
+.a-actions button,.a-paths button { flex:1; background:#141f35; border:1px solid #344966; font-weight:600; font-size:11px; }
+.a-analysis button[aria-pressed=true] { border-color:#929afe; background:#253361; color:#f0f1ff; }
+.a-depth { justify-content:space-between; margin:8px 0 4px; color:#adbfe0; font-size:11px; }
+.a-depth select { margin-left:7px; color:#d8e6ff; background:#172238; border:1px solid #354765; padding:4px 6px; border-radius:6px; }
+.a-counts { margin:10px 0; }
+.a-counts div { flex:1; padding:7px; background:#152237; font-size:11px; color:#b0c1df; border-radius:7px; }
+.a-counts b { display:block; font-size:18px; font-weight:600; color:#79e3ff; }
+.a-counts div:first-child b { color:#ffd078; }
+.a-counts div:nth-child(2) b { color:#c4b5fd; }
+.a-analysis .a-paths button[aria-pressed] { display:block; margin:6px 0; width:100%; text-align:left; line-height:1.9; }
+.a-paths svg { display:inline; margin:0 5px; color:#8a9dbc; }
+.a-paths em { font-size:10px; color:#86d5f2; font-weight:500; font-style:normal; }
+.a-rules>div,.a-empty { padding:10px 0; border-bottom:1px solid #243450; }
+.a-rules>div>small { font-size:10px; text-transform:uppercase; letter-spacing:1px; margin-bottom:3px; color:#90b3ef; }
+.a-rules button { color:#a7ceff; font-size:11px; padding:5px 0; }

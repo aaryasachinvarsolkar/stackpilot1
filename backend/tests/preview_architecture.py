@@ -23,14 +23,27 @@ async def serve():
         ("weather.py", "from flask import Flask\napp=Flask(__name__)\n@app.get('/v3/wind')\ndef wind():return 0"),
         ("unit.go", "package unit\nfunc Scale() int {return 1}"),
     ]
+    seeds = [("source-atlas", make_zip(files)), ("weather-station", make_zip(weather)),
+             ("coastal-readings", make_zip([("Display.tsx", UI), ("services/tides.py", API)]))]
+    if os.environ.get("G6_PREVIEW"):
+        from tests.test_architecture_impact import UNSEEN
+
+        seeds = seeds[-1:] + [("library-cards", make_zip(UNSEEN)),
+                             ("partial-coast", make_zip([("Display.tsx", UI), ("broken.py", "def broken(")]))]
+        if os.environ.get("G6_COPIES"):
+            copies = Path(os.environ["G6_COPIES"]).resolve()
+            m9 = copies / "M9"
+            seeds.extend([
+                ("m9-copy", make_zip([(p.name, p.read_bytes()) for p in sorted(m9.iterdir()) if p.is_file()])),
+                ("tidal-copy", (copies / "tidal.zip").read_bytes()),
+            ])
     sandbox = c.sandbox_cwd.__wrapped__()
     next(sandbox)
     try:
         await c.ensure_database_ready(c.engine)
         async with c.AsyncClient(transport=c.ASGITransport(app=c.app), base_url="http://127.0.0.1") as client:
-            for name, entries in [("source-atlas", files), ("weather-station", weather),
-                                  ("coastal-readings", [("Display.tsx", UI), ("services/tides.py", API)])]:
-                response = await upload(client, name, make_zip(entries))
+            for name, archive in seeds:
+                response = await upload(client, name, archive)
                 response.raise_for_status()
                 print(name, response.json()["id"], flush=True)
         await uvicorn.Server(uvicorn.Config(c.app, host="127.0.0.1", port=18325, access_log=False)).serve()

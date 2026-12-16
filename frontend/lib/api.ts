@@ -647,3 +647,20 @@ export function runningAppUrl(projectId: string, version?: number): string {
   const base = `${API_BASE_URL}/api/projects/${encodeURIComponent(projectId)}/app/`;
   return version === undefined ? base : `${base}?v=${version}`;
 }
+
+export type ArchitectureMode = "impact" | "flow";
+export interface ArchitectureAnalysis {
+  generation:number; freshness:"fresh"; mode:ArchitectureMode; entity_id:string; target:string;
+  entities:Record<string,ArchitectureFact>;
+  relationships:(NonNullable<GraphLink["relationship"]> & {source:string; target:string; semantics:string})[];
+  paths:string[][]; direct:string[]; indirect:string[]; incoming:string[]; outgoing:string[];
+  traversed_ids:string[]; cycle_edges:string[]; unresolved:NonNullable<GraphNode["unresolved"]>;
+  truncated:boolean; limit_reasons:string[]; max_depth:number; max_nodes:number; examined_sites:number;
+}
+
+export function analyzeArchitecture(projectId:string, entityId:string, generation:number,
+  mode:ArchitectureMode, depth:number, signal:AbortSignal) {
+  const params=new URLSearchParams({entity_id:entityId,index_generation:String(generation),mode,max_depth:String(depth)});
+  return call<ArchitectureAnalysis>(
+    `${API_BASE_URL}/api/projects/${encodeURIComponent(projectId)}/architecture/impact?${params}`,{signal});
+}

@@ -646,3 +646,19 @@ async def get_project_architecture(
     if folder != "available":
         raise HTTPException(409, detail={"code": "workspace_" + folder})
     return await architecture_graph(db, project, entity_id, depth, max_nodes, max_links, q)
+
+
+@router.get("/{project_id}/architecture/impact")
+async def get_architecture_impact(
+    project: Project = Depends(get_project_or_404),
+    db: AsyncSession = Depends(get_db),
+    entity_id: str = Query(..., min_length=1, max_length=64),
+    index_generation: int = Query(..., ge=1),
+    mode: Literal["impact", "flow"] = "impact",
+    max_depth: int = Query(3, ge=1, le=8),
+    max_nodes: int = Query(100, ge=1, le=500),
+):
+    """Potential static impact or forward dependency paths at a pinned generation."""
+    from app.services.architecture_impact import architecture_analysis
+
+    return await architecture_analysis(db, project, entity_id, index_generation, mode, max_depth, max_nodes)
