@@ -7,6 +7,7 @@ import tree_sitter_typescript
 import tree_sitter_javascript
 import tree_sitter_go
 
+from app.code_parser.architecture import extract
 from app.code_parser.models import ParsedFile
 from app.code_parser.evidence import Evidence
 from app.code_parser.languages.python import extract_python_symbols_and_imports
@@ -149,6 +150,7 @@ def parse_source(
             symbols, imports = extract_go_symbols_and_imports(root, source_bytes, evidence)
         else:
             symbols, imports = [], []
+        architecture = extract(root, lang_key, imports, evidence) if syntax_valid else []
     except Exception as exc:
         return ParsedFile(
             language=lang_key,
@@ -166,6 +168,7 @@ def parse_source(
         error=error,
         error_line=error_line,
         error_column=error_column,
+        architecture=architecture,
         calls=evidence.calls,
         bases=evidence.bases,
         bindings=evidence.bindings,

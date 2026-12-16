@@ -428,7 +428,7 @@ class ParserWorkerClient:
 
 def _validate_parsed_file(payload: dict, expected_language: str):
     required = {"language", "symbols", "imports", "syntax_valid", "error", "error_line", "error_column",
-                "calls", "bases", "bindings", "module_name"}
+                "calls", "bases", "bindings", "module_name", "architecture"}
     if set(payload) != required or payload["language"] != expected_language or payload["syntax_valid"] is not True:
         raise ValueError("parsed_file_contract_mismatch")
     if payload["error"] is not None or not all(isinstance(payload[k], list) for k in ("symbols", "imports", "calls", "bases", "bindings")):
@@ -438,6 +438,18 @@ def _validate_parsed_file(payload: dict, expected_language: str):
             raise ValueError("invalid_parsed_location")
     if payload["module_name"] is not None and not isinstance(payload["module_name"], str):
         raise ValueError("invalid_module_name")
+    if not isinstance(payload["architecture"], list):
+        raise ValueError("invalid_architecture")
+    for fact in payload["architecture"]:
+        if (not isinstance(fact, dict)
+                or set(fact) != {"category", "framework", "owner", "start_line", "end_line", "evidence", "metadata"}
+                or not all(isinstance(fact[k], str) and fact[k] for k in ("category", "framework", "owner", "evidence"))
+                or not all(type(fact[k]) is int for k in ("start_line", "end_line"))
+                or not 1 <= fact["start_line"] <= fact["end_line"]
+                or not isinstance(fact["metadata"], dict)
+                or not fact["metadata"].keys() <= {"method", "path", "prefix", "router", "handler", "table", "field", "context"}
+                or not all(isinstance(v, str) for v in fact["metadata"].values())):
+            raise ValueError("invalid_architecture_fact")
     symbol_keys = {
         "name", "kind", "start_line", "end_line", "parent_symbol", "signature", "docstring",
         "qualified_name", "declaration_column", "scope_key", "exported", "default_export",
