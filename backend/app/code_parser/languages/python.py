@@ -77,6 +77,22 @@ def extract_python_symbols_and_imports(
                 column=column,
             ))
 
+    # G4 only. Keep G2 dynamic call evidence intact. Restrict instance
+    # dispatch to plain local classes without custom construction or lookup.
+    plain_methods = set()
+    for cls in root_node.named_children:
+        if cls.type != "class_definition" or cls.child_by_field_name("superclasses"):
+            continue
+        body = cls.child_by_field_name("body")
+        if not body or any(n.type not in ("function_definition", "comment", "pass_statement")
+                           for n in body.named_children):
+            continue
+        methods = [n for n in body.named_children if n.type == "function_definition"]
+        names = {text(n.child_by_field_name("name")) for n in methods}
+        if not names.intersection({"__new__", "__getattribute__", "__getattr__", "__init__"}):
+            owner = text(cls.child_by_field_name("name"))
+            plain_methods.update(f"{owner}.{name}" for name in names)
+
     def visit(node, scope=MODULE_NAME, caller=MODULE_NAME, in_class=False):
         kind = node.type
         if kind in ("lambda", "generator_expression", "list_comprehension",
@@ -139,6 +155,15 @@ def extract_python_symbols_and_imports(
             return
         if kind == "call":
             ev.call(node, caller, scope)
+            fn = node.child_by_field_name("function")
+            obj = fn.child_by_field_name("object") if fn and fn.type == "attribute" else None
+            if obj and obj.type == "call":
+                ctor = obj.child_by_field_name("function")
+                if ctor and ctor.type == "identifier" and not obj.child_by_field_name("arguments").named_children:
+                    target = text(ctor) + "." + text(fn.child_by_field_name("attribute"))
+                    if target in plain_methods:
+                        line, column = position(node)
+                        ev.constructor_calls.append(dict(caller=caller, target=target, line=line, column=column))
         elif kind in ("assignment", "augmented_assignment", "for_statement"):
             bind_pattern(node.child_by_field_name("left"), scope, "local")
         elif kind in ("named_expression", "as_pattern"):

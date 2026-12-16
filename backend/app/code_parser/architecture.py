@@ -93,6 +93,7 @@ def _extract(root, language, imports, bindings):
 
     def emit(node, category, framework, evidence, owner=MODULE_NAME, **metadata):
         facts.append(dict(category=category, framework=framework, evidence=evidence, owner=owner,
+                          start_column=node.start_point[1] + 1,
                           start_line=node.start_point[0] + 1, end_line=node.end_point[0] + 1,
                           metadata=metadata))
 
@@ -385,6 +386,7 @@ def entities(data, generation):
     occurrences = Counter()
     for fact in facts:
         item = fact.copy()
+        item.pop("start_column", None)
         owner = item.pop("owner")
         if owner != MODULE_NAME and owner not in symbols:
             continue

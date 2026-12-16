@@ -168,6 +168,7 @@ def parse_source(
         error=error,
         error_line=error_line,
         error_column=error_column,
+        constructor_calls=evidence.constructor_calls,
         architecture=architecture,
         calls=evidence.calls,
         bases=evidence.bases,

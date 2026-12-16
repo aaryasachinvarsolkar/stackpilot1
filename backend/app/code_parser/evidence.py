@@ -18,6 +18,7 @@ def qualify(scope: str, name: str) -> str:
 class Evidence:
     def __init__(self, source: bytes):
         self.source = source
+        self.constructor_calls: list[dict] = []
         self.calls: list[CallReference] = []
         self.bases: list[BaseReference] = []
         self.bindings: list[ScopeBinding] = []

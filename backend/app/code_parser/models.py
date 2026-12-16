@@ -105,4 +105,5 @@ class ParsedFile:
     bases: List[BaseReference] = field(default_factory=list)
     bindings: List[ScopeBinding] = field(default_factory=list)
     module_name: Optional[str] = None
+    constructor_calls: List[dict] = field(default_factory=list)
     architecture: List[dict] = field(default_factory=list)

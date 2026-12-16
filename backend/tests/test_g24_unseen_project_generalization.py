@@ -31,8 +31,8 @@ async def assert_uploaded_project(client, name, archive, freshness, expected_fil
     assert project["file_count"] > 0
     status = await wait_for_index(client, project["id"], freshness)
     assert status["generation"] == 1
-    assert status["parser_version"] == PARSER_VERSION == 4
-    assert status["resolver_version"] == RESOLVER_VERSION == 2
+    assert status["parser_version"] == PARSER_VERSION == 6
+    assert status["resolver_version"] == RESOLVER_VERSION == 3
     files = (await client.get(f"/api/projects/{project['id']}/graph?level=file")).json()
     symbols = (await client.get(
         f"/api/projects/{project['id']}/graph?level=symbol&max_nodes=500&max_links=1000"
@@ -121,7 +121,7 @@ async def test_unseen_project_shapes_are_imported_and_indexed_generically(async_
         git_project = git_response.json()
         git_status = await wait_for_index(async_client, git_project["id"], "fresh")
         assert git_status["generation"] == 1
-        assert git_status["parser_version"] == 4 and git_status["resolver_version"] == 2
+        assert git_status["parser_version"] == PARSER_VERSION and git_status["resolver_version"] == RESOLVER_VERSION
         git_files = (await async_client.get(
             f"/api/projects/{git_project['id']}/graph?level=file&max_nodes=500&max_links=1000"
         )).json()

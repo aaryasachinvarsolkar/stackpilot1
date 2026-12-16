@@ -23,7 +23,7 @@ from app.code_parser.worker import (
     ParserWorkerInfrastructureError,
     parse_isolated,
 )
-from app.code_parser.architecture import entities
+from app.services.architecture_resolution import publish_relationships
 from app.code_parser.identity import MODULE_NAME, stable_symbol_id
 from app.models import (
     CodeChunk, FileEvidence, Project, ProjectFile, ProjectIndexFileCoverage,
@@ -380,7 +380,8 @@ def reusable(pf, row, chunks, raw, digest):
             or data.get("language") != row.language or row.language != pf.language
             or data.get("module_id") != stable_symbol_id(pf.project_id, row.language, pf.file_path, "module", MODULE_NAME)
             or not data.get("syntax_valid") or "module_chunk" not in data or "line_count" not in data
-            or not all(isinstance(data.get(k), list) for k in ("calls", "symbols", "imports", "bases", "bindings", "architecture"))):
+            or not all(isinstance(data.get(k), list) for k in (
+                "calls", "symbols", "imports", "bases", "bindings", "architecture", "constructor_calls"))):
         return False
     try:
         expected = list(chunk_specs(data, raw))
@@ -497,8 +498,9 @@ async def publish_graph(db, pid, root, epoch, snapshot, removed, job):
     await db.execute(delete(SymbolNode).where(SymbolNode.project_id == pid))
     if removed:
         await db.execute(delete(ProjectFile).where(ProjectFile.project_id == pid, ProjectFile.file_path.in_(removed)))
-    for row in rows:
-        row.evidence = dict(row.evidence, architecture_entities=entities(row.evidence, next_generation))
+    publish_relationships(rows, edges, next_generation, partial=any(
+        entry["outcome"] == "failed" for entry in snapshot.coverage.values()
+    ))
     db.add_all(nodes)
     await db.flush()
     db.add_all(edges)
