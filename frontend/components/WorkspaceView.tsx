@@ -59,7 +59,7 @@ import { RealImpactView } from "@/components/RealImpactView";
 import { LivePreview } from "@/components/LivePreview";
 import { RealPreviewView } from "@/components/RealPreviewView";
 import { RestoreSource } from "./RestoreSource";
-import { indexLabel, pendingIndex, useIndexStatus } from "@/lib/indexStatus";
+import { indexAdvice, indexLabel, pendingIndex, useIndexStatus } from "@/lib/indexStatus";
 import { useChangeFlow } from "@/lib/useChangeFlow";
 
 export type ProjectRef = { kind: "real"; name: string; imported?: boolean } | { kind: "sample" };
@@ -487,7 +487,7 @@ export function WorkspaceView({ project, onBack, onOpenSample, onDirtyChange }: 
         {job.errors.slice(0,3).join(" / ")} {job.errors.length > 3 && "Additional errors in index status."}
       </div> : null}
       {retryable && <div className="px-4 py-2 text-xs text-amber-200" data-testid="index-retry">
-        <p>{job?.errors[0] || (freshness === "incomplete" ? "Indexing completed with errors." : "The project index needs attention.")}</p>
+        <p>{indexAdvice(job)}</p>
         <button type="button" onClick={() => void retryIndexing()} disabled={retrying}
           className="mt-2 rounded bg-indigo-600 px-3 py-1.5 text-white disabled:opacity-50"
           data-testid="retry-indexing">{retrying ? "Retrying indexing..." : "Retry Indexing"}</button>

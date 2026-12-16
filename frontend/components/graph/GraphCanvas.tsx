@@ -8,6 +8,7 @@ import type { FunctionImpact, ProjectGraphData, GraphNode, GraphLink } from "@/l
 import { graphFocusTarget } from "@/lib/graph/focus";
 import { HEIGHT, WIDTH, graphEntityName, layout, relation, visibleLinks, searchFiles, type GraphMode } from "@/lib/graph/layout";
 import { buildStructuralGraph, expandToSymbol, groupLabelForId, type GroupingMode, type ViewLink, type ViewNode } from "@/lib/graph/structure";
+import { ArchitectureView } from "./ArchitectureView";
 import { GraphInspector } from "./GraphInspector";
 import { fileCategory, groupCategory, symbolCategory, GraphLegend, GraphNodeCard, RelationshipEdge, type CardNode } from "./GraphElements";
 
@@ -16,6 +17,7 @@ const edgeTypes = {relationship: RelationshipEdge};
 const fitOptions = {padding:{top:"80px",bottom:"132px",x:"6%"}, maxZoom:1.2} as const;
 const SYMBOL_WIDTH=286, SYMBOL_HEIGHT=150;
 interface Props {
+  projectId: string;
   mode: GraphMode;
   data: ProjectGraphData;
   onOpen?: (path: string, line?: number, endLine?: number) => void;
@@ -250,5 +252,5 @@ function View({data,mode,onOpen,onExplore,onAnalyzeImpact,impact,impactBusy,impa
 }
 
 export default function GraphCanvas(props:Props) {
-  return <ReactFlowProvider><View {...props}/></ReactFlowProvider>;
+  return <ReactFlowProvider>{props.mode==="architecture"?<ArchitectureView {...props} controls={GraphControls}/>:<View {...props}/>}</ReactFlowProvider>;
 }

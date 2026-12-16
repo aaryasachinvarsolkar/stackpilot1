@@ -9,6 +9,8 @@ import pytest
 
 from app.code_parser.worker import (
     MAX_RESPONSE_BYTES,
+    PARSER_VERSION,
+    PROTOCOL_VERSION,
     ParserWorkerBudget,
     ParserWorkerClient,
     ParserWorkerFileError,
@@ -57,6 +59,8 @@ class _FakeConnection:
             self.state.messages.put(json.dumps(result).encode())
         else:
             result = _worker_response(json.loads(data))
+            if self.state.behavior == "old_shape":
+                del result["parsed_file"]["constructor_calls"]
             self.state.messages.put(json.dumps(result, separators=(",", ":")).encode())
 
     def poll(self, timeout=0):
@@ -101,7 +105,12 @@ class _FakeProcess:
         self.pid = _FakeProcess.next_pid
         _FakeProcess.next_pid += 1
         self.alive = True
-        self.state.messages.put(b'{"protocol_version":1,"outcome":"ready"}')
+        ready = dict(protocol_version=PROTOCOL_VERSION, parser_version=PARSER_VERSION, outcome="ready")
+        if self.state.behavior == "legacy":
+            ready = dict(protocol_version=1, outcome="ready")
+        if self.state.behavior == "old_parser":
+            ready["parser_version"] -= 1
+        self.state.messages.put(json.dumps(ready).encode())
 
     def is_alive(self):
         return self.alive
@@ -137,7 +146,7 @@ class _FakeContext:
 
 
 def _request(client, path="main.py", source=b"def value():\n    return 1\n", budget=None):
-    return client.parse(path, "python", source, hashlib.sha256(source).hexdigest(), 1,
+    return client.parse(path, "python", source, hashlib.sha256(source).hexdigest(), PARSER_VERSION,
                         budget or ParserWorkerBudget())
 
 
@@ -159,7 +168,7 @@ def test_real_spawn_worker_parses_and_shuts_down_cleanly():
 def test_real_spawn_worker_returns_syntax_diagnostic_with_one_based_location():
     client = ParserWorkerClient()
     source = b"function f() {}\n}\n"
-    result = client.parse("broken.js", "javascript", source, hashlib.sha256(source).hexdigest(), 1,
+    result = client.parse("broken.js", "javascript", source, hashlib.sha256(source).hexdigest(), PARSER_VERSION,
                           ParserWorkerBudget())
     assert result["outcome"] == "failed"
     assert result["diagnostic"]["category"] == "syntax_error"
@@ -170,12 +179,12 @@ def test_real_spawn_worker_returns_syntax_diagnostic_with_one_based_location():
 
 def test_parser_exception_is_a_file_failure_without_source_echo(monkeypatch):
     request = {
-        "protocol_version": 1,
+        "protocol_version": PROTOCOL_VERSION,
         "request_id": "789b5ca9-1da5-4f6a-9a7c-78cbf5ac1f20",
         "relative_path": "main.py",
         "language": "python",
         "source_sha256": hashlib.sha256(b"def value(): pass\n").hexdigest(),
-        "parser_version": 1,
+        "parser_version": PARSER_VERSION,
         "source_b64": __import__("base64").b64encode(b"def value(): pass\n").decode("ascii"),
     }
     monkeypatch.setattr(worker_module, "_NATIVE_PARSE", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("private source context")))
@@ -251,6 +260,22 @@ def test_malformed_and_mismatched_responses_fail_systemically():
         assert context.states[0].process.closed
 
 
+@pytest.mark.parametrize("behavior,reason", [
+    ("legacy", "handshake mismatch"),
+    ("old_parser", "handshake mismatch"),
+    ("old_shape", "parsed_file_contract_mismatch"),
+])
+def test_version_skew_is_actionable_and_never_a_file_failure(behavior, reason):
+    context = _FakeContext([behavior, "normal"])
+    client = ParserWorkerClient(context_factory=lambda _method: context)
+    with pytest.raises(ParserWorkerInfrastructureError, match=reason) as failure:
+        _request(client)
+    assert "Restart the backend" in str(failure.value)
+    assert context.states[0].process.closed
+    assert _request(client)["outcome"] == "parsed"
+    client._discard(graceful=True)
+
+
 def test_worker_startup_failure_is_systemic():
     context = _FakeContext([])
     context.fail_start = True
@@ -263,5 +288,5 @@ def test_hash_mismatch_is_rejected_before_worker_start():
     context = _FakeContext(["normal"])
     client = ParserWorkerClient(context_factory=lambda _method: context)
     with pytest.raises(ParserWorkerInfrastructureError, match="source hash"):
-        client.parse("main.py", "python", b"def value(): pass\n", "0" * 64, 1, ParserWorkerBudget())
+        client.parse("main.py", "python", b"def value(): pass\n", "0" * 64, PARSER_VERSION, ParserWorkerBudget())
     assert context.states == []

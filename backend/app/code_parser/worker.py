@@ -23,7 +23,11 @@ from typing import Any
 
 from app.code_parser.languages.registry import detect_language
 
-PROTOCOL_VERSION = 1
+from app.code_parser.models import PARSER_VERSION
+
+PROTOCOL_VERSION = 2
+_READY = {"protocol_version": PROTOCOL_VERSION, "parser_version": PARSER_VERSION, "outcome": "ready"}
+_RESTART = "Restart the backend with matching coordinator and worker code, then retry indexing."
 MAX_SOURCE_BYTES = 512 * 1024
 MAX_REQUEST_BYTES = 1024 * 1024
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
@@ -75,7 +79,7 @@ def _validate_request(request: Any) -> tuple[str, bytes]:
     digest = request["source_sha256"]
     if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
         raise ValueError("invalid_source_hash")
-    if not isinstance(request["parser_version"], int) or request["parser_version"] < 1:
+    if type(request["parser_version"]) is not int or request["parser_version"] != PARSER_VERSION:
         raise ValueError("invalid_parser_version")
     encoded = request["source_b64"]
     if not isinstance(encoded, str) or len(encoded) > ((MAX_SOURCE_BYTES + 2) // 3) * 4:
@@ -98,7 +102,7 @@ def _worker_response(request: dict) -> dict:
         "relative_path": path,
         "language": language,
         "source_sha256": request["source_sha256"],
-        "parser_version": request["parser_version"],
+        "parser_version": PARSER_VERSION,
     }
     try:
         parsed = _NATIVE_PARSE(source, path, language=language)
@@ -167,7 +171,7 @@ def _parser_worker_main(connection):
         return
     global _NATIVE_PARSE
     _NATIVE_PARSE = parse_source
-    connection.send_bytes(b'{"protocol_version":1,"outcome":"ready"}')
+    connection.send_bytes(json.dumps(_READY).encode("utf-8"))
     while True:
         try:
             raw = connection.recv_bytes(MAX_REQUEST_BYTES)
@@ -250,9 +254,17 @@ class ParserWorkerClient:
                     f"Parser worker initialization failed ({ready.get('category', 'unknown')}: "
                     f"{ready.get('detail', '')})."
                 )
-            if ready != {"protocol_version": PROTOCOL_VERSION, "outcome": "ready"}:
+            if ready != _READY:
                 self._discard()
-                raise ParserWorkerInfrastructureError("Parser worker returned an invalid startup handshake.")
+                # Never include arbitrary strings from a child in diagnostics.
+                def version(key):
+                    value = ready.get(key) if isinstance(ready, dict) else None
+                    return value if type(value) is int and 0 <= value < 100000 else "unknown"
+
+                raise ParserWorkerInfrastructureError(
+                    f"Worker handshake mismatch: expected protocol/parser {PROTOCOL_VERSION}/{PARSER_VERSION}, "
+                    f"received {version('protocol_version')}/{version('parser_version')}. {_RESTART}"
+                )
             return
         except ParserWorkerInfrastructureError:
             raise
@@ -315,6 +327,8 @@ class ParserWorkerClient:
             raise ParserWorkerFileError("file_too_large", "Source exceeds the parser worker input limit.")
         if hashlib.sha256(source).hexdigest() != source_sha256:
             raise ParserWorkerInfrastructureError("Coordinator source hash changed before parser dispatch.")
+        if parser_version != PARSER_VERSION:
+            raise ParserWorkerInfrastructureError(f"Coordinator parser version mismatch. {_RESTART}")
         request = {
             "protocol_version": PROTOCOL_VERSION,
             "request_id": str(uuid.uuid4()),
@@ -383,6 +397,13 @@ class ParserWorkerClient:
             self._validate_response(request, response)
         except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError, KeyError) as exc:
             self._discard()
+            reason = str(exc) if type(exc) is ValueError else ""
+            if reason in {"parsed_file_contract_mismatch", "invalid_architecture_fact", "invalid_constructor_call",
+                          "response_protocol_version_mismatch", "response_parser_version_mismatch",
+                          "parsed_response_shape", "failed_response_shape"}:
+                raise ParserWorkerInfrastructureError(
+                    f"Parser worker returned an invalid response ({reason}). {_RESTART}"
+                ) from None
             raise ParserWorkerInfrastructureError(
                 f"Parser worker returned an invalid response ({type(exc).__name__})."
             ) from None

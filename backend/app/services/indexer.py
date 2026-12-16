@@ -565,6 +565,9 @@ async def publish_graph(db, pid, root, epoch, snapshot, removed, job):
 
 async def mark_failed(db, pid, job, status):
     await db.rollback()
+    job.scan_complete = False
+    if job.coverage:
+        job.coverage.update(coverage_complete=False, successfully_indexed_files=0, failed_files=job.files_failed)
     state = await index_state.state_for_write(db, pid)
     if state.status == "building":
         state.status = status
@@ -609,7 +612,7 @@ async def index_project_workspace(project: Project, db: AsyncSession) -> Indexin
                 "failed_files": snapshot.failed,
                 "unsupported_files": snapshot.unsupported,
                 "excluded_files": snapshot.excluded,
-                "coverage_complete": not snapshot.errors,
+                "coverage_complete": False,  # Only a successful publication can establish coverage.
             }
             job.file_diagnostics = [
                 {"path": path, "category": entry.get("diagnostic_category"),

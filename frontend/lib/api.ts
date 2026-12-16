@@ -160,6 +160,10 @@ export interface IndexStatus {
   project_id: string;
   freshness: string;
   generation?: number;
+  parser_version?: number;
+  resolver_version?: number;
+  required_parser_version?: number;
+  required_resolver_version?: number;
   files_scanned?: number;
   files_indexed?: number;
   errors: string[];
@@ -206,7 +210,15 @@ export const importGitProject = (payload: { name: string; git_url: string; branc
     body: JSON.stringify(payload),
   });
 
+export interface ArchitectureFact {
+  entity_id: string; symbol_id: string; display_name: string; category: string;
+  source_path: string; start_line: number; end_line: number; generation: number;
+  framework: string | null; classification_basis: "structural" | "convention";
+  evidence: string; metadata: Record<string,string>;
+}
 export interface GraphNode {
+  fact?: ArchitectureFact;
+  unresolved?: {source_id:string; kind:string; reason:string; generation:number}[];
   id: string;
   label: string;
   path: string;
@@ -228,6 +240,8 @@ export interface GraphSite {
 }
 
 export interface GraphLink {
+  relationship?: {relationship_id:string; source_id:string; target_id:string; kind:string;
+    source_path:string; line:number; evidence:string; generation:number};
   source: string;
   target: string;
   type: string;
@@ -239,7 +253,7 @@ export interface GraphLink {
 }
 
 export interface ProjectGraphData {
-  meta?: { level?: "file" | "symbol"; freshness: string; generation: number; inventory_only: boolean; truncated: boolean; unresolved_count: number;
+  meta?: { level?: "file" | "symbol" | "architecture"; entity_id?: string|null; scoped_nodes?:number; scoped_links?:number; freshness: string; generation: number; inventory_only: boolean; truncated: boolean; unresolved_count: number;
     total_nodes?: number; total_links?: number; returned_nodes?: number; returned_links?: number; omitted_nodes?: number;
     omitted_links?: number; inventory_truncated?: boolean; reason_counts?: Record<string, number>; symbol_id?: string | null; status?: string;
     coverage?: IndexStatus["coverage"];
@@ -261,6 +275,13 @@ export async function reindexGraph(id: string, signal?: AbortSignal) {
 export const getProjectGraph = (nameOrId: string, signal?: AbortSignal, level: "file" | "symbol" = "file") =>
   call<ProjectGraphData>(`${API_BASE_URL}/api/projects/${encodeURIComponent(nameOrId)}/graph?level=${level}`
     + (level === "symbol" ? "&max_nodes=500&max_links=1000" : ""), { signal });
+
+export const getArchitectureGraph = (projectId: string, signal?: AbortSignal, center?: string, query = "") => {
+  const params = new URLSearchParams();
+  if (center) params.set("entity_id", center);
+  if (query) params.set("q", query);
+  return call<ProjectGraphData>(`${API_BASE_URL}/api/projects/${encodeURIComponent(projectId)}/architecture?${params}`, {signal});
+};
 
 export const getSymbolNeighborhood = (projectId: string, symbolId: string, depth: 1 | 2 = 1, signal?: AbortSignal) =>
   call<ProjectGraphData>(`${API_BASE_URL}/api/projects/${encodeURIComponent(projectId)}/graph?level=symbol`

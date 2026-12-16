@@ -627,3 +627,22 @@ async def get_project_graph(
         raise HTTPException(409, detail={"code": "workspace_" + folder,
             "message": "Project source folder is " + folder + ". Restore access before indexing."})
     return await get_graph(db, project, level, symbol_id, depth, max_nodes, max_links)
+
+
+@router.get("/{project_id}/architecture")
+async def get_project_architecture(
+    project: Project = Depends(get_project_or_404),
+    db: AsyncSession = Depends(get_db),
+    entity_id: str | None = Query(None, min_length=1, max_length=64),
+    depth: int = Query(2, ge=1, le=4),
+    max_nodes: int = Query(500, ge=1, le=500),
+    max_links: int = Query(1000, ge=1, le=1000),
+    q: str = Query("", max_length=256),
+):
+    """Return one validated architecture generation or a bounded neighborhood."""
+    from app.services.architecture_graph import architecture_graph
+
+    folder = workspace_status(project.root_path)
+    if folder != "available":
+        raise HTTPException(409, detail={"code": "workspace_" + folder})
+    return await architecture_graph(db, project, entity_id, depth, max_nodes, max_links, q)

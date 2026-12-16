@@ -12,7 +12,7 @@ from app.database import AsyncSessionLocal
 from app.models import CodeChunk, FileEvidence, Project, ProjectFile, ProjectIndexState, SymbolEdge, SymbolNode
 from app.services import index_state, indexer
 from tests.fixtures.phase2_cases import SOURCES
-from tests.test_index_freshness import index, rows, status
+from tests.test_index_freshness import index, rows, status, simulate_previous_parser
 
 
 async def workspace(root, sources):
@@ -81,7 +81,7 @@ async def test_python_cycle_recursion_and_reverse_discovery(tmp_path, async_clie
         ("beta.py:local", "calls", "beta.py:local", 5, 12, 0, "lexical"),
     }
     monkeypatch.setattr(indexer, "scan_workspace_files", reverse)
-    monkeypatch.setattr(index_state, "PARSER_VERSION", 2)
+    await simulate_previous_parser(p["id"])
     await index(async_client, p)
     assert await inspect_graph(p) == (nodes, edges)
 

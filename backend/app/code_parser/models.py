@@ -4,6 +4,9 @@ from typing import List, Literal, Optional
 
 from .identity import MODULE_NAME
 
+# Shared by the coordinator and independently imported by spawned workers.
+PARSER_VERSION = 6
+
 
 class SymbolKind(str, Enum):
     FUNCTION = "function"

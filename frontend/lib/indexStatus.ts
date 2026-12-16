@@ -14,6 +14,23 @@ export function indexLabel(status?: string) {
   return status && labels[status] || "Checking index";
 }
 
+export function indexAdvice(job?: IndexStatus) {
+  if (job?.freshness === "needs_reindex") {
+    const {parser_version:p,resolver_version:r,required_parser_version:nextP,required_resolver_version:nextR} = job;
+    if (p && r && nextP && nextR && (p !== nextP || r !== nextR)) {
+      return `Index uses parser ${p} and resolver ${r}. Reindex with parser ${nextP} and resolver ${nextR} to restore verified graphs.`;
+    }
+    return "Reindex this workspace to restore verified graphs.";
+  }
+  if (job?.freshness === "failed") {
+    const worker = job.errors.find(error => error.includes("ParserWorkerInfrastructureError"));
+    if (worker) return "Parser worker failed. Restart the backend with matching code before retrying indexing.";
+    return job.errors[0] || "Index publication failed. Check the diagnostics before retrying.";
+  }
+  if (job?.freshness === "dirty") return "Source changed. Reindex to update graph relationships.";
+  return job?.errors[0] || (job?.freshness === "incomplete" ? "Indexing completed with errors." : "The project index needs attention.");
+}
+
 // A completed import may already be indexed when the workspace mounts.
 // Poll only while work is pending and revalidate on navigation or edits.
 export function useIndexStatus(id: string | undefined, revision: number, tab: string) {

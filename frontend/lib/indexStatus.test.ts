@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { indexLabel, pendingIndex } from "./indexStatus";
+import { indexAdvice, indexLabel, pendingIndex } from "./indexStatus";
 
 it("waits only for queued and active jobs", () => {
   expect(pendingIndex("queued")).toBe(true);
@@ -22,4 +22,13 @@ it("wires retry to the supported API and disables it during indexing or without 
   expect(source).toContain("retryable &&");
   expect(source).toContain("refresh();");
   expect(source).toContain('freshness === "missing"');
+});
+
+it("explains version skew, worker failure and changed sources separately", () => {
+  const job = {project_id:"p",freshness:"needs_reindex",errors:[],parser_version:4,resolver_version:2,
+    required_parser_version:6,required_resolver_version:3};
+  expect(indexAdvice(job)).toContain("Reindex with parser 6 and resolver 3");
+  expect(indexAdvice({...job,freshness:"failed",errors:["index_failed: ParserWorkerInfrastructureError"]})).toContain("Restart the backend");
+  expect(indexAdvice({...job,freshness:"dirty"})).toContain("Source changed");
+  expect(indexLabel("partial")).toContain("partial coverage");
 });

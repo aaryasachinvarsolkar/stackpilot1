@@ -64,7 +64,18 @@ async def test_incremental_evidence_and_embeddings(async_client, project, source
     assert new[0].metadata_json["symbol_id"] == chunks[0].metadata_json["symbol_id"]
 
 
-async def test_version_missing_evidence_and_damaged_chunk(async_client, project, source, monkeypatch):
+async def simulate_previous_parser(pid):
+    # Change the persisted version, never the version sent to a live worker.
+    async with AsyncSessionLocal() as db:
+        state = await db.get(ProjectIndexState, pid)
+        state.parser_version = index_state.PARSER_VERSION - 1
+        for row in await db.scalars(select(FileEvidence).filter_by(project_id=pid)):
+            row.parser_version = state.parser_version
+            row.evidence = dict(row.evidence, parser_version=state.parser_version)
+        await db.commit()
+
+
+async def test_version_missing_evidence_and_damaged_chunk(async_client, project, source):
     await index(async_client, project)
     row, chunks = await rows(project)
     async with AsyncSessionLocal() as db:
@@ -79,7 +90,11 @@ async def test_version_missing_evidence_and_damaged_chunk(async_client, project,
         chunk.content = "wrong"
         await db.commit()
     assert (await index(async_client, project))["files_indexed"] == 1
-    monkeypatch.setattr(index_state, "PARSER_VERSION", index_state.PARSER_VERSION + 1)
+    await simulate_previous_parser(project["id"])
+    stale = await status(async_client, project)
+    assert stale["freshness"] == "needs_reindex"
+    assert stale["required_parser_version"] == stale["parser_version"] + 1
+    assert stale["coverage"]["coverage_complete"] is False
     result = await index(async_client, project)
     assert result["files_unchanged"] == 0
     assert (await rows(project))[0].parser_version == index_state.PARSER_VERSION
@@ -228,3 +243,26 @@ async def test_failed_apply_rolls_back_and_stays_dirty(async_client, project, so
     assert response.status_code == 409
     assert source.read_bytes() == original
     assert (await status(async_client, project))["freshness"] == "dirty"
+
+
+async def test_worker_failure_and_legacy_diagnostics_never_claim_complete_coverage(
+    async_client, project, source, monkeypatch
+):
+    def skew(*args):
+        raise indexer.ParserWorkerInfrastructureError("Worker handshake mismatch. Restart the backend.")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(indexer, "parse_isolated", skew)
+        failed = await index(async_client, project)
+    assert failed["freshness"] == "failed"
+    assert failed["scan_complete"] is False and failed["coverage"]["coverage_complete"] is False
+    assert failed["coverage"]["successfully_indexed_files"] == failed["files_failed"] == 0
+    assert "Restart the backend" in failed["errors"][0]
+    async with AsyncSessionLocal() as db:
+        state = await db.get(ProjectIndexState, project["id"])
+        assert state.diagnostics["coverage"]["coverage_complete"] is False
+        state.diagnostics = dict(state.diagnostics, coverage=dict(state.diagnostics["coverage"], coverage_complete=True))
+        await db.commit()
+    assert (await status(async_client, project))["coverage"]["coverage_complete"] is False
+    recovered = await index(async_client, project)
+    assert recovered["freshness"] == "fresh" and recovered["coverage"]["coverage_complete"] is True

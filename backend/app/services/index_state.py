@@ -5,12 +5,12 @@ from contextlib import asynccontextmanager
 
 from sqlalchemy import func, select, update
 
+from app.code_parser.models import PARSER_VERSION
 from app.database import AsyncSessionLocal
 from app.models import (
     FileEvidence, Project, ProjectIndexFileCoverage, ProjectIndexState, SymbolEdge, SymbolNode,
 )
 
-PARSER_VERSION = 6
 RESOLVER_VERSION = 3
 SCHEMA_VERSION = 3
 _LOCKS: dict[str, asyncio.Lock] = {}

@@ -37,6 +37,8 @@ class IndexJobResponse(BaseModel):
     mutation_epoch: int = 0
     parser_version: int = 0
     resolver_version: int = 0
+    required_parser_version: int = index_state.PARSER_VERSION
+    required_resolver_version: int = index_state.RESOLVER_VERSION
     scan_complete: bool = False
     files_failed: int = 0
     excluded_count: int = 0
@@ -54,18 +56,28 @@ class IndexJobResponse(BaseModel):
             "fresh": "completed", "partial": "completed_with_errors", "incomplete": "completed_with_errors",
             "queued": "queued", "building": "running", "failed": "failed",
         }
+        scan_complete = freshness in {"fresh", "partial"} and info.get("scan_complete", job.scan_complete)
+        coverage = info.get("coverage", job.coverage)
+        # Normalize historical failed attempts without modifying persisted diagnostics.
+        if coverage is not None:
+            complete = bool(scan_complete and freshness == "fresh" and coverage.get("coverage_complete")
+                            and coverage.get("eligible_files", 0) > 0 and not coverage.get("failed_files")
+                            and coverage.get("successfully_indexed_files") == coverage["eligible_files"])
+            coverage = dict(coverage, coverage_complete=complete)
         return cls(
             freshness=freshness,
+            required_parser_version=index_state.PARSER_VERSION,
+            required_resolver_version=index_state.RESOLVER_VERSION,
             generation=state.generation if state else 0,
             mutation_epoch=state.mutation_epoch if state else 0,
             parser_version=state.parser_version if state else 0,
             resolver_version=state.resolver_version if state else 0,
-            scan_complete=info.get("scan_complete", job.scan_complete) if freshness in {"fresh", "partial"} else False,
+            scan_complete=scan_complete,
             files_failed=info.get("files_failed", job.files_failed),
             excluded_count=info.get("excluded_count", job.excluded_count),
             unresolved_count=info.get("unresolved_count", 0),
             reason_counts=info.get("reason_counts", {}),
-            coverage=info.get("coverage", job.coverage),
+            coverage=coverage,
             file_diagnostics=info.get("file_diagnostics", job.file_diagnostics),
             project_id=job.project_id,
             status=persisted_status.get(freshness, job.status) if restored else job.status,
