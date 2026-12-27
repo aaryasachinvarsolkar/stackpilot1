@@ -1,8 +1,5 @@
 import asyncio
-import hashlib
 import logging
-import os
-from functools import lru_cache
 import uuid
 from typing import Any, Dict, List, Literal, Optional
 from datetime import datetime, timezone
@@ -11,13 +8,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services import retrieval
-from app.services.workspace import workspace_status
 from app.api.deps import get_project_or_404
 from app.database import get_db
 from app.models.conversation import Conversation, Message
 from app.models.project import Project
-from app.services.grounding import answer_for_project, CITATION_INVALID
+from app.services.grounding import answer_for_project, CITATION_INVALID, check_history_sources
 from app.services.llm import provider_status
 
 router = APIRouter(prefix="/api/projects/{project_id}/chat", tags=["chat"])
@@ -125,39 +120,7 @@ async def get_chat_history(
         }
         for m in messages
     ]
-    return await asyncio.to_thread(_check_history_sources, project.root_path, history)
-
-
-def _check_history_sources(root, history):
-    """Recheck response copies only, retaining the original conversation as recorded."""
-    available = workspace_status(root) == "available"
-    real = retrieval._real_path(root)
-
-    @lru_cache(maxsize=4)
-    def load(path):
-        return retrieval._load(real, path, os.path.join(real, *path.split("/")))[0]
-
-    for message in history:
-        stale = not available
-        for citation in message["citations"]:
-            if citation.get("status") != "verified":
-                continue
-            path = citation.get("file_path")
-            source = load(path) if available and isinstance(path, str) and path else None
-            if source and source.sha256 == citation.get("file_sha256"):
-                continue
-            start, end = citation.get("line_start"), citation.get("line_end")
-            if source and isinstance(start, int) and isinstance(end, int) and 1 <= start <= end <= len(source.lines):
-                cited = "\n".join(source.lines[start - 1:end])
-                if hashlib.sha256(cited.encode()).hexdigest() == citation.get("range_sha256"):
-                    continue
-            citation["status"] = "stale"
-            stale = True
-        if stale:
-            message["grounding"] = None
-            if message["status"] == "answered_verified":
-                message["status"] = "answered_unverified"
-    return history
+    return await asyncio.to_thread(check_history_sources, project.root_path, history)
 
 
 @router.delete("/history", status_code=status.HTTP_204_NO_CONTENT)

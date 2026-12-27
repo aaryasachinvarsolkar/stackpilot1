@@ -40,10 +40,12 @@ import re
 import secrets
 from collections import Counter
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from app.config import settings
 from app.services import llm, retrieval
+from app.services.workspace import workspace_status
 
 logger = logging.getLogger("stackpilot.grounding")
 
@@ -54,6 +56,7 @@ __all__ = [
     "answer_grounded", "build_messages", "parse_model_output", "validate_citations",
     "real_root", "retrieve_context", "load_permitted_file", "list_project_files", "name_allowed",
     "in_ignored_dir", "has_secret_like_text",
+    "check_history_sources",
 ]
 
 # message statuses
@@ -365,6 +368,38 @@ def load_permitted_file(root_real: str, relative: str) -> Optional[Any]:
         return None
     loaded, _why = retrieval._load(root_real, relative, absolute)
     return loaded
+
+
+def check_history_sources(root, history):
+    """Recheck response copies only, retaining the original conversation as recorded."""
+    available = workspace_status(root) == "available"
+    real = real_root(root)
+
+    @lru_cache(maxsize=4)
+    def load(path):
+        return retrieval._load(real, path, os.path.join(real, *path.split("/")))[0]
+
+    for message in history:
+        stale = not available
+        for citation in message["citations"]:
+            if citation.get("status") != "verified":
+                continue
+            path = citation.get("file_path")
+            source = load(path) if available and isinstance(path, str) and path else None
+            if source and source.sha256 == citation.get("file_sha256"):
+                continue
+            start, end = citation.get("line_start"), citation.get("line_end")
+            if source and isinstance(start, int) and isinstance(end, int) and 1 <= start <= end <= len(source.lines):
+                cited = "\n".join(source.lines[start - 1:end])
+                if hashlib.sha256(cited.encode()).hexdigest() == citation.get("range_sha256"):
+                    continue
+            citation["status"] = "stale"
+            stale = True
+        if stale:
+            message["grounding"] = None
+            if message["status"] == "answered_verified":
+                message["status"] = "answered_unverified"
+    return history
 
 
 def permitted_paths(root):
